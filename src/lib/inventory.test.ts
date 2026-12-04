@@ -1,0 +1,187 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  RESERVATION_TTL_MS,
+  buildCartForSession,
+  commitOrderAtomically,
+  formatCurrency,
+  getProductPublicView,
+  reapExpiredReservations,
+  reserveProductForSession,
+  restockCatalogToInitial,
+} from './inventory';
+import type { InventoryLedgerState } from './types';
+
+function makeTestState(): InventoryLedgerState {
+  return {
+    products: {
+      lamp: {
+        id: 'lamp',
+        sku: 'YRA-SW-01',
+        name: 'Custom Micro-SaaS Platform Build',
+        category: 'Software & Web Apps',
+        edition: 'Sprint 04',
+        priceCents: 2000000, // ETB 20,000
+        initialStock: 3,
+        totalStock: 3,
+        imageUrl: null,
+        tagline: 'Full-stack TypeScript SaaS platform',
+        description: 'Custom SaaS engineering.',
+        leadTime: '3-4 weeks delivery',
+        specs: [],
+      },
+      clock: {
+        id: 'clock',
+        sku: 'YRA-EXT-01',
+        name: 'Custom Chrome & Edge Extension',
+        category: 'Browser Extensions & Plugins',
+        edition: 'Sprint 02',
+        priceCents: 1000000, // ETB 10,000
+        initialStock: 2,
+        totalStock: 2,
+        imageUrl: null,
+        tagline: 'Manifest V3 extension engineering',
+        description: 'Browser extension service.',
+        leadTime: '10-14 days delivery',
+        specs: [],
+      },
+    },
+    reservations: [],
+    orders: [],
+  };
+}
+
+test('reserves stock for a session and prevents concurrent overselling', () => {
+  const state = makeTestState();
+  const now = 1_000_000;
+
+  // Buyer A reserves 2 of 3 lamps
+  const resA = reserveProductForSession(state, 'buyer-a', 'lamp', 2, now);
+  assert.equal(resA.ok, true);
+  if (resA.ok) {
+    assert.equal(resA.qty, 2);
+    assert.equal(resA.availableStock, 1);
+  }
+
+  // Buyer B tries to reserve 2 lamps when only 1 remains -> rejected!
+  const resBAttempt1 = reserveProductForSession(state, 'buyer-b', 'lamp', 2, now + 100);
+  assert.equal(resBAttempt1.ok, false);
+  if (!resBAttempt1.ok) {
+    assert.equal(resBAttempt1.code, 'INSUFFICIENT_STOCK');
+    assert.equal(resBAttempt1.maxAllowedForSession, 1);
+  }
+
+  // Buyer B reserves the remaining 1 lamp -> succeeds, availableStock becomes 0
+  const resBAttempt2 = reserveProductForSession(state, 'buyer-b', 'lamp', 1, now + 200);
+  assert.equal(resBAttempt2.ok, true);
+  if (resBAttempt2.ok) {
+    assert.equal(resBAttempt2.availableStock, 0);
+  }
+
+  // Buyer C cannot reserve any lamps
+  const resC = reserveProductForSession(state, 'buyer-c', 'lamp', 1, now + 300);
+  assert.equal(resC.ok, false);
+
+  const view = getProductPublicView(state, 'lamp', 'buyer-c', now + 300)!;
+  assert.equal(view.totalStock, 3);
+  assert.equal(view.reservedStock, 3);
+  assert.equal(view.availableStock, 0);
+});
+
+test('expired reservations are reaped and inventory returns to pool', () => {
+  const state = makeTestState();
+  const now = 5_000_000;
+
+  reserveProductForSession(state, 'buyer-a', 'clock', 2, now);
+  assert.equal(getProductPublicView(state, 'clock', 'buyer-b', now + 1000)?.availableStock, 0);
+
+  // Advance past TTL
+  const expiredAt = now + RESERVATION_TTL_MS + 1;
+  const reaped = reapExpiredReservations(state, expiredAt);
+  assert.equal(reaped.expiredCount, 1);
+  assert.deepEqual(reaped.affectedProductIds, ['clock']);
+
+  const viewAfter = getProductPublicView(state, 'clock', 'buyer-b', expiredAt)!;
+  assert.equal(viewAfter.reservedStock, 0);
+  assert.equal(viewAfter.availableStock, 2);
+});
+
+test('atomic checkout deducts physical stock, calculates server totals, and supports idempotent replay', () => {
+  const state = makeTestState();
+  const now = 2_000_000;
+
+  reserveProductForSession(state, 'buyer-a', 'lamp', 1, now);
+  reserveProductForSession(state, 'buyer-a', 'clock', 1, now);
+
+  const shipping = {
+    fullName: 'Ada Lovelace',
+    email: 'ada@example.com',
+    addressLine1: '100 Studio Way',
+    city: 'London',
+    postalCode: 'SW1A 1AA',
+    country: 'UK',
+  };
+  const payment = {
+    tokenId: 'pm_tok_abc123',
+    brand: 'Visa',
+    last4: '4242',
+    expMonth: '12',
+    expYear: '2029',
+    cardholderName: 'Ada Lovelace',
+    authorizedAt: now + 500,
+  };
+
+  const commit1 = commitOrderAtomically(state, {
+    sessionId: 'buyer-a',
+    idempotencyKey: 'idem-001',
+    orderId: 'YARA-1001',
+    shipping,
+    payment,
+    now: now + 500,
+  });
+
+  assert.equal(commit1.ok, true);
+  if (commit1.ok) {
+    assert.equal(commit1.idempotentReplay, false);
+    assert.equal(commit1.order.totals.subtotalCents, 3000000); // ETB 30,000
+    assert.equal(commit1.order.totals.shippingCents, 0); // complimentary onboarding >= ETB 25,000
+    assert.equal(commit1.order.totals.taxCents, 450000); // 15% VAT on ETB 30,000
+    assert.equal(commit1.order.totals.totalCents, 3450000); // ETB 34,500
+  }
+
+  // Physical stock permanently deducted
+  assert.equal(state.products.lamp.totalStock, 2);
+  assert.equal(state.products.clock.totalStock, 1);
+  assert.equal(buildCartForSession(state, 'buyer-a', now + 600).items.length, 0);
+
+  // Idempotent retry returns same order without double-deducting stock
+  const commitReplay = commitOrderAtomically(state, {
+    sessionId: 'buyer-a',
+    idempotencyKey: 'idem-001',
+    orderId: 'YARA-9999',
+    shipping,
+    payment,
+    now: now + 700,
+  });
+
+  assert.equal(commitReplay.ok, true);
+  if (commitReplay.ok) {
+    assert.equal(commitReplay.idempotentReplay, true);
+    assert.equal(commitReplay.order.orderId, 'YARA-1001');
+  }
+  assert.equal(state.products.lamp.totalStock, 2);
+  assert.equal(state.products.clock.totalStock, 1);
+});
+
+test('restock restores depleted products back to initial batch quantity', () => {
+  const state = makeTestState();
+  state.products.lamp.totalStock = 0;
+  const restored = restockCatalogToInitial(state);
+  assert.equal(restored.length, 1);
+  assert.equal(state.products.lamp.totalStock, 3);
+});
+
+test('formatCurrency formats Ethiopian Birr cleanly', () => {
+  assert.equal(formatCurrency(2800000), 'ETB 28,000');
+  assert.equal(formatCurrency(1850050), 'ETB 18,500.50');
+});

@@ -1,0 +1,6 @@
+{
+  "name": "Kova Atelier — Architectural Objects & Studio Hardware",
+  "description": "Precision studio hardware and architectural objects with real-time inventory reservations, oversell protection, and secure tokenized checkout.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
