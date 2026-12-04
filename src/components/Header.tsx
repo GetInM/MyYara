@@ -20,6 +20,7 @@ interface HeaderProps {
   onContactUs: () => void;
   onOpenBag: () => void;
   onOpenLedger: (tab: 'inventory' | 'orders') => void;
+  onOpenGate?: (role?: 'customer' | 'admin' | 'guest') => void;
   onLogout?: () => void;
 }
 
@@ -33,6 +34,7 @@ export function Header({
   onContactUs,
   onOpenBag,
   onOpenLedger,
+  onOpenGate,
   onLogout,
 }: HeaderProps) {
   const isAuthenticated = Boolean(authUser);
@@ -42,15 +44,27 @@ export function Header({
   const isCartFlowActive =
     activePage === 'cart' || activePage === 'checkout' || activePage === 'order-received';
 
+  const scrollToLandingSection = (id: string) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth' });
+    } else {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
   return (
     <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-sm border-b border-slate-200">
       <div className="max-w-[1280px] mx-auto px-6 h-16 flex items-center justify-between gap-8">
         {/* Zone 1: Brand Logo */}
         <a
-          href={!isAuthenticated || isGuest ? '/account' : '/'}
+          href={!isAuthenticated ? '/' : isGuest ? '/account' : '/'}
           onClick={(e) => {
             e.preventDefault();
-            if (!isAuthenticated) return;
+            if (!isAuthenticated) {
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+              return;
+            }
             if (isGuest) {
               onNavigate('account');
               return;
@@ -68,12 +82,73 @@ export function Header({
 
         {/* Zone 2 & Zone 3 */}
         {!isAuthenticated ? (
-          <div className="flex items-center gap-3 text-xs sm:text-sm font-medium text-slate-600 text-right">
-            <span className="hidden sm:inline whitespace-nowrap">
-              Sign in as Customer or Admin to access the platform
-            </span>
-            <span className="sm:hidden whitespace-nowrap">Sign in required</span>
-          </div>
+          <>
+            <nav
+              aria-label="Primary"
+              className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600"
+            >
+              <a
+                href="/"
+                data-testid="public-nav-home"
+                onClick={(e) => {
+                  e.preventDefault();
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                className="text-[#003B8E] font-semibold underline underline-offset-4 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066CC] rounded-sm"
+              >
+                Home
+              </a>
+              <a
+                href="/#landing-services"
+                data-testid="public-nav-services"
+                onClick={(e) => {
+                  e.preventDefault();
+                  scrollToLandingSection('landing-services');
+                }}
+                className="hover:text-[#003B8E] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066CC] rounded-sm"
+              >
+                Services
+              </a>
+              <a
+                href="/#landing-extensions"
+                data-testid="public-nav-extensions"
+                onClick={(e) => {
+                  e.preventDefault();
+                  scrollToLandingSection('landing-extensions');
+                }}
+                className="hover:text-[#003B8E] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066CC] rounded-sm"
+              >
+                Extensions
+              </a>
+              <button
+                type="button"
+                data-testid="public-nav-contact"
+                onClick={() => onOpenGate?.('guest')}
+                className="hover:text-[#003B8E] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066CC] rounded-sm"
+              >
+                Contact us
+              </button>
+              <button
+                type="button"
+                data-testid="public-nav-admin"
+                onClick={() => onOpenGate?.('admin')}
+                className="hover:text-[#003B8E] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066CC] rounded-sm"
+              >
+                Admin
+              </button>
+            </nav>
+
+            <div className="flex items-center gap-3 shrink-0">
+              <button
+                type="button"
+                data-testid="header-get-started-btn"
+                onClick={() => onOpenGate?.('customer')}
+                className="inline-flex items-center justify-center min-h-[40px] px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-[#003B8E] hover:bg-[#002B6B] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066CC] focus-visible:ring-offset-2"
+              >
+                Get Started
+              </button>
+            </div>
+          </>
         ) : isGuest ? (
           <div className="flex items-center gap-3">
             <span className="hidden sm:inline text-xs font-medium text-slate-600 whitespace-nowrap">
@@ -114,6 +189,17 @@ export function Header({
 
               {!isAdmin && (
                 <>
+                  <a
+                    href="/#shop-archive"
+                    data-testid="nav-services"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      onNavigate('store', 'shop-archive');
+                    }}
+                    className="hover:text-[#003B8E] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066CC] rounded-sm"
+                  >
+                    Services
+                  </a>
                   <a
                     href="/cart"
                     data-testid="nav-cart"
@@ -219,6 +305,59 @@ export function Header({
         )}
       </div>
 
+      {/* Mobile compact navigation strip for unauthenticated visitors */}
+      {!isAuthenticated && (
+        <nav
+          aria-label="Mobile navigation"
+          className="md:hidden border-t border-slate-100 bg-white px-4 py-2 flex items-center justify-between gap-3 text-xs font-medium text-slate-600 overflow-x-auto"
+        >
+          <a
+            href="/"
+            onClick={(e) => {
+              e.preventDefault();
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            className="whitespace-nowrap shrink-0 text-[#003B8E] font-semibold"
+          >
+            Home
+          </a>
+          <a
+            href="/#landing-services"
+            onClick={(e) => {
+              e.preventDefault();
+              scrollToLandingSection('landing-services');
+            }}
+            className="whitespace-nowrap shrink-0 hover:text-[#003B8E]"
+          >
+            Services
+          </a>
+          <a
+            href="/#landing-extensions"
+            onClick={(e) => {
+              e.preventDefault();
+              scrollToLandingSection('landing-extensions');
+            }}
+            className="whitespace-nowrap shrink-0 hover:text-[#003B8E]"
+          >
+            Extensions
+          </a>
+          <button
+            type="button"
+            onClick={() => onOpenGate?.('guest')}
+            className="whitespace-nowrap shrink-0 hover:text-[#003B8E] cursor-pointer"
+          >
+            Contact us
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenGate?.('admin')}
+            className="whitespace-nowrap shrink-0 hover:text-[#003B8E] cursor-pointer"
+          >
+            Admin
+          </button>
+        </nav>
+      )}
+
       {/* Mobile compact navigation strip (registered Customers and Admins only) */}
       {isAuthenticated && !isGuest && (
         <nav
@@ -238,14 +377,14 @@ export function Header({
           {!isAdmin && (
             <>
               <a
-                href="/cart"
+                href="/#shop-archive"
                 onClick={(e) => {
                   e.preventDefault();
-                  onNavigate('cart');
+                  onNavigate('store', 'shop-archive');
                 }}
                 className="whitespace-nowrap shrink-0 hover:text-[#003B8E]"
               >
-                Cart ({bagCount})
+                Services
               </a>
               <button
                 type="button"

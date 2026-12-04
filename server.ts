@@ -25,6 +25,7 @@ import type {
   ProductCategory,
   WooDownloadItem,
   WooOrderStatus,
+  WooServiceType,
   WooSortOption,
 } from './src/lib/types';
 
@@ -367,9 +368,18 @@ async function startServer() {
     const orderby = (
       typeof req.query.orderby === 'string' ? req.query.orderby : 'menu_order'
     ) as WooSortOption;
+    const rawType = typeof req.query.serviceType === 'string' ? req.query.serviceType.trim() : 'All';
+    const serviceType: 'All' | WooServiceType =
+      rawType === 'booking' ||
+      rawType === 'digital' ||
+      rawType === 'subscription' ||
+      rawType === 'integration'
+        ? rawType
+        : 'All';
 
     const outcome = inventoryStore.queryStoreProducts(sessionId, {
       category,
+      serviceType,
       search,
       minPriceCents: Number.isFinite(minPriceCents) ? minPriceCents : undefined,
       maxPriceCents: Number.isFinite(maxPriceCents) ? maxPriceCents : undefined,

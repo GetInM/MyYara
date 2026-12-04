@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ArrowLeft, MessageSquare, Minus, Plus, ShieldCheck, ShoppingCart } from 'lucide-react';
-import { formatCurrency } from '../lib/inventory';
+import { formatCurrency, WOO_SERVICE_TYPE_META } from '../lib/inventory';
 import type { ProductPublicView } from '../lib/types';
 import { ProductCard } from './ProductCard';
 import { ProductMedia } from './ProductMedia';
@@ -109,7 +109,7 @@ export function SingleProductView({
         <div className="lg:col-span-6 space-y-5">
           <div className="space-y-2 border-b border-slate-100 pb-4">
             <p className="text-xs font-semibold text-[#C2410C]">
-              {product.category} · {product.edition}
+              {WOO_SERVICE_TYPE_META[product.serviceType]?.shortLabel ?? 'Service'} · {product.category} · {product.edition}
             </p>
             <h1 className="text-2xl sm:text-3xl font-bold text-[#002B6B] leading-tight text-balance">
               {product.name}
@@ -248,6 +248,10 @@ export function SingleProductView({
             <div className="flex gap-2">
               <dt className="font-semibold text-slate-700">Category:</dt>
               <dd>{product.category}</dd>
+            </div>
+            <div className="flex gap-2">
+              <dt className="font-semibold text-slate-700">Service Model:</dt>
+              <dd>{WOO_SERVICE_TYPE_META[product.serviceType]?.label ?? 'Engineering Service'}</dd>
             </div>
             <div className="flex gap-2">
               <dt className="font-semibold text-slate-700">Delivery Window:</dt>

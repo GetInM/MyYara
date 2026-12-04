@@ -5,6 +5,7 @@ import {
   buildCartForSession,
   calculateTotals,
   commitOrderAtomically,
+  deriveWooServiceType,
   formatCurrency,
   getProductPublicView,
   queryAndSortProducts,
@@ -260,3 +261,23 @@ test('formatCurrency formats Ethiopian Birr cleanly', () => {
   assert.equal(formatCurrency(2800000), 'ETB 28,000');
   assert.equal(formatCurrency(1850050), 'ETB 18,500.50');
 });
+
+test('deriveWooServiceType classifies categories and filters archive by serviceType', () => {
+  assert.equal(deriveWooServiceType('Software & Web Apps'), 'booking');
+  assert.equal(deriveWooServiceType('Browser Extensions & Plugins'), 'digital');
+  assert.equal(deriveWooServiceType('AI Systems & Automations'), 'integration');
+  assert.equal(deriveWooServiceType('Maintenance & Retainers'), 'subscription');
+
+  const state = makeTestState();
+  const views = Object.keys(state.products).map((id) =>
+    getProductPublicView(state, id, 's1', 1_000_000)!
+  );
+  const bookings = queryAndSortProducts(views, { serviceType: 'booking' });
+  assert.equal(bookings.length, 1);
+  assert.equal(bookings[0].id, 'lamp');
+
+  const digital = queryAndSortProducts(views, { serviceType: 'digital' });
+  assert.equal(digital.length, 1);
+  assert.equal(digital[0].id, 'clock');
+});
+

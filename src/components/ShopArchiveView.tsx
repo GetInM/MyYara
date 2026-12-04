@@ -1,7 +1,16 @@
 import { ArrowRight, RotateCcw, Search, SlidersHorizontal } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { formatCurrency, queryAndSortProducts } from '../lib/inventory';
-import type { ProductCategory, ProductPublicView, WooSortOption } from '../lib/types';
+import {
+  formatCurrency,
+  queryAndSortProducts,
+  WOO_SERVICE_TYPE_META,
+} from '../lib/inventory';
+import type {
+  ProductCategory,
+  ProductPublicView,
+  WooServiceType,
+  WooSortOption,
+} from '../lib/types';
 import { ProductCard } from './ProductCard';
 
 const HERO_IMAGE = '/src/assets/images/hero_yara_workspace_1796360625763.jpg';
@@ -37,6 +46,13 @@ interface ShopArchiveViewProps {
   onOpenLedger: () => void;
 }
 
+const SERVICE_TYPES: WooServiceType[] = [
+  'booking',
+  'digital',
+  'integration',
+  'subscription',
+];
+
 export function ShopArchiveView({
   products,
   loading,
@@ -52,6 +68,7 @@ export function ShopArchiveView({
   onOpenLedger,
 }: ShopArchiveViewProps) {
   const [selectedCategory, setSelectedCategory] = useState<'All' | ProductCategory>('All');
+  const [selectedServiceType, setSelectedServiceType] = useState<'All' | WooServiceType>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [priceRangeId, setPriceRangeId] = useState<(typeof PRICE_RANGES)[number]['id']>('all');
   const [inStockOnly, setInStockOnly] = useState(false);
@@ -65,6 +82,14 @@ export function ShopArchiveView({
     return counts;
   }, [products]);
 
+  const serviceTypeCounts = useMemo(() => {
+    const counts: Record<string, number> = { All: products.length };
+    for (const st of SERVICE_TYPES) {
+      counts[st] = products.filter((p) => p.serviceType === st).length;
+    }
+    return counts;
+  }, [products]);
+
   const activePriceRange =
     PRICE_RANGES.find((r) => r.id === priceRangeId) ?? PRICE_RANGES[0];
 
@@ -72,6 +97,7 @@ export function ShopArchiveView({
     () =>
       queryAndSortProducts(products, {
         category: selectedCategory,
+        serviceType: selectedServiceType,
         search: searchQuery,
         minPriceCents: activePriceRange.minCents,
         maxPriceCents: activePriceRange.maxCents,
@@ -81,6 +107,7 @@ export function ShopArchiveView({
     [
       products,
       selectedCategory,
+      selectedServiceType,
       searchQuery,
       activePriceRange.minCents,
       activePriceRange.maxCents,
@@ -91,6 +118,7 @@ export function ShopArchiveView({
 
   const hasActiveFilters =
     selectedCategory !== 'All' ||
+    selectedServiceType !== 'All' ||
     searchQuery.trim().length > 0 ||
     priceRangeId !== 'all' ||
     inStockOnly ||
@@ -98,6 +126,7 @@ export function ShopArchiveView({
 
   const resetFilters = () => {
     setSelectedCategory('All');
+    setSelectedServiceType('All');
     setSearchQuery('');
     setPriceRangeId('all');
     setInStockOnly(false);
@@ -176,6 +205,49 @@ export function ShopArchiveView({
           />
         </div>
       </section>
+
+      {/* WooCommerce Service Models Strip: Different Ways to Purchase */}
+      {canAccessStorefront && (
+        <section aria-label="WooCommerce Service Models" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {SERVICE_TYPES.map((st, idx) => {
+            const meta = WOO_SERVICE_TYPE_META[st];
+            const active = selectedServiceType === st;
+            return (
+              <button
+                key={st}
+                type="button"
+                data-testid={`service-model-${st}`}
+                onClick={() => {
+                  setSelectedServiceType(active ? 'All' : st);
+                  const el = document.getElementById('shop-archive');
+                  if (el) el.scrollIntoView({ behavior: 'smooth' });
+                }}
+                className={`text-left p-5 rounded-2xl border transition-colors flex flex-col justify-between gap-2.5 cursor-pointer ${
+                  active
+                    ? 'bg-blue-50/80 border-[#003B8E] shadow-sm'
+                    : 'bg-white border-slate-200 hover:border-[#0066CC]'
+                }`}
+              >
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-[#C2410C]">
+                      0{idx + 1}. Service Type
+                    </span>
+                    <span className="font-mono tabular-nums text-slate-500">
+                      {serviceTypeCounts[st] ?? 0} items
+                    </span>
+                  </div>
+                  <h2 className="text-sm font-bold text-[#002B6B]">{meta.label}</h2>
+                  <p className="text-xs text-slate-600 leading-relaxed">{meta.description}</p>
+                </div>
+                <span className="text-xs font-semibold text-[#003B8E]">
+                  {active ? 'Showing selected model' : 'Filter catalog →'}
+                </span>
+              </button>
+            );
+          })}
+        </section>
+      )}
 
       {/* WooCommerce Shop Archive Layout: Faceted Sidebar + Product Grid */}
       {canAccessStorefront && (
@@ -309,11 +381,56 @@ export function ShopArchiveView({
 
           {/* Right Product Grid + Archive Ordering Header */}
           <div className="lg:col-span-9 space-y-5">
+            {/* Service Type Quick-Filter Bar */}
+            <div className="max-w-full overflow-x-auto pb-1">
+              <div
+                role="tablist"
+                aria-label="Filter by service type"
+                className="inline-flex items-center gap-1.5 p-1 bg-slate-200/70 rounded-xl whitespace-nowrap"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={selectedServiceType === 'All'}
+                  onClick={() => setSelectedServiceType('All')}
+                  className={`px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    selectedServiceType === 'All'
+                      ? 'bg-[#003B8E] text-white shadow-sm'
+                      : 'text-slate-600 hover:text-[#003B8E]'
+                  }`}
+                >
+                  All Service Types ({products.length})
+                </button>
+                {SERVICE_TYPES.map((st) => {
+                  const active = selectedServiceType === st;
+                  return (
+                    <button
+                      key={st}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => setSelectedServiceType(st)}
+                      className={`px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        active
+                          ? 'bg-[#003B8E] text-white shadow-sm'
+                          : 'text-slate-600 hover:text-[#003B8E]'
+                      }`}
+                    >
+                      {WOO_SERVICE_TYPE_META[st].label} ({serviceTypeCounts[st] ?? 0})
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* WooCommerce Archive Toolbar */}
             <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-4">
               <div className="space-y-0.5">
                 <p className="text-xs text-slate-500">
                   Home <span aria-hidden="true">/</span> Shop
+                  {selectedServiceType !== 'All'
+                    ? ` / ${WOO_SERVICE_TYPE_META[selectedServiceType].label}`
+                    : ''}
                   {selectedCategory !== 'All' ? ` / ${selectedCategory}` : ''}
                 </p>
                 <p

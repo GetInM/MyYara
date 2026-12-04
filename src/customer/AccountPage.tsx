@@ -693,6 +693,48 @@ export function AccountPage({
                     </p>
                   </div>
                 </div>
+
+                {/* WooCommerce Customer Get Started Guide */}
+                <div className="pt-5 border-t border-slate-100 space-y-3">
+                  <h2 className="text-sm font-bold text-[#002B6B]">
+                    Get Started with Yara Engineering Services
+                  </h2>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+                    <button
+                      type="button"
+                      onClick={onBackToServices}
+                      className="text-left p-4 rounded-xl bg-[#f8f9fa] border border-slate-200 hover:border-[#003B8E] transition-colors space-y-1.5 cursor-pointer"
+                    >
+                      <p className="font-semibold text-[#C2410C]">01. Pick a Service Model</p>
+                      <p className="font-semibold text-slate-900">Browse Bookings, Plugins &amp; APIs</p>
+                      <p className="text-slate-600 leading-relaxed">
+                        Filter by category or service type and reserve a 10-minute engineering sprint hold.
+                      </p>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAccountTab('orders')}
+                      className="text-left p-4 rounded-xl bg-[#f8f9fa] border border-slate-200 hover:border-[#003B8E] transition-colors space-y-1.5 cursor-pointer"
+                    >
+                      <p className="font-semibold text-[#C2410C]">02. Coupons &amp; ETB Order</p>
+                      <p className="font-semibold text-slate-900">Apply YARA10 or STARTUP5</p>
+                      <p className="text-slate-600 leading-relaxed">
+                        Track order transitions from Processing to Completed with full timeline notes.
+                      </p>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAccountTab('conversations')}
+                      className="text-left p-4 rounded-xl bg-[#f8f9fa] border border-slate-200 hover:border-[#003B8E] transition-colors space-y-1.5 cursor-pointer"
+                    >
+                      <p className="font-semibold text-[#C2410C]">03. Direct Admin Collaboration</p>
+                      <p className="font-semibold text-slate-900">Message Abdulaziz Alemu</p>
+                      <p className="text-slate-600 leading-relaxed">
+                        Share specs or PDFs live and unlock private release bundles in Downloads.
+                      </p>
+                    </button>
+                  </div>
+                </div>
               </div>
             )}
 

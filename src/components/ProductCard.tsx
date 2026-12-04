@@ -1,5 +1,5 @@
 import { MessageSquare, ShoppingCart } from 'lucide-react';
-import { formatCurrency } from '../lib/inventory';
+import { formatCurrency, WOO_SERVICE_TYPE_META } from '../lib/inventory';
 import type { ProductPublicView } from '../lib/types';
 import { ProductMedia } from './ProductMedia';
 
@@ -66,6 +66,10 @@ export function ProductCard({
       <div className="p-5 flex-1 flex flex-col justify-between gap-4">
         <div className="space-y-2">
           <div className="flex items-center gap-2 text-xs text-slate-500 min-w-0">
+            <span className="font-medium text-[#C2410C] shrink-0">
+              {WOO_SERVICE_TYPE_META[product.serviceType]?.shortLabel ?? 'Service'}
+            </span>
+            <span aria-hidden="true" className="shrink-0">·</span>
             <span className="truncate">{product.category}</span>
             <span aria-hidden="true" className="shrink-0">·</span>
             <span className="font-mono whitespace-nowrap shrink-0">{product.sku}</span>

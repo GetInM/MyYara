@@ -10,7 +10,9 @@ import type {
   ProductPublicView,
   ReservationRecord,
   ShippingDetails,
+  WooExtensionConfig,
   WooOrderStatus,
+  WooServiceType,
   WooSortOption,
   WooStockStatus,
 } from './types';
@@ -69,6 +71,110 @@ export const WOO_ORDER_STATUS_META: Record<
     description: 'Payment refunded and sprint slots released.',
   },
 };
+
+export const WOO_SERVICE_TYPE_META: Record<
+  WooServiceType,
+  { label: string; shortLabel: string; description: string }
+> = {
+  booking: {
+    label: 'Sprint Bookings',
+    shortLabel: 'Sprint Booking',
+    description: 'Dedicated engineering build slots protected by 10-minute cart reservation.',
+  },
+  digital: {
+    label: 'Extensions & Kits',
+    shortLabel: 'Digital / Plugin',
+    description: 'Browser extensions, IDE/CMS plugins, and UI/UX design systems with downloadable bundles.',
+  },
+  integration: {
+    label: 'APIs & AI Systems',
+    shortLabel: 'API & Automation',
+    description: 'Payment gateways, cloud CI/CD pipelines, and RAG AI workflow integrations.',
+  },
+  subscription: {
+    label: 'Retainer Subscriptions',
+    shortLabel: 'Monthly Retainer',
+    description: 'Recurring engineering SLA coverage with guaranteed 4-hour response.',
+  },
+};
+
+export const WOO_PLATFORM_EXTENSIONS: WooExtensionConfig[] = [
+  {
+    id: 'ext-bookings',
+    name: 'WooCommerce Bookings · 10-Min Slot Hold',
+    category: 'Capacity & Scheduling',
+    description:
+      'Reserves live engineering sprint slots atomically for 10 minutes at add-to-cart and automatically releases expired or cancelled holds.',
+    status: 'active',
+    planLabel: 'Core Module · Active',
+    targetTab: 'orders',
+  },
+  {
+    id: 'ext-payments',
+    name: 'WooPayments & Local ETB Gateways',
+    category: 'Payments',
+    description:
+      'Tokenized card checkout with Luhn/CVC verification and webhook settlement support for Chapa, Telebirr, and bank transfer callbacks.',
+    status: 'active',
+    planLabel: 'ETB Ready · Active',
+    targetTab: 'settings',
+  },
+  {
+    id: 'ext-subscriptions',
+    name: 'WooCommerce Subscriptions · Monthly SLA',
+    category: 'Recurring Revenue',
+    description:
+      'Powers monthly engineering retainers with dedicated priority hours, security patch cycles, and direct developer SLA portal access.',
+    status: 'active',
+    planLabel: 'Retainer Engine · Active',
+    targetTab: 'services',
+  },
+  {
+    id: 'ext-tax-shipping',
+    name: 'Automated 15% VAT & Onboarding Rules',
+    category: 'Taxes & Fulfillment',
+    description:
+      'Server-authoritative 15% Ethiopian VAT calculation plus ETB 1,500 onboarding & setup fee waived automatically above ETB 25,000.',
+    status: 'active',
+    planLabel: 'Ethiopia Tax · Active',
+    targetTab: 'settings',
+  },
+  {
+    id: 'ext-marketing-coupons',
+    name: 'WooCommerce Coupons & Kickoff Promos',
+    category: 'Marketing',
+    description:
+      'Server-validated promotional codes (YARA10 for 10% kickoff discount, STARTUP5 for 5% builder credit) applied cleanly to cart and checkout.',
+    status: 'active',
+    planLabel: '2 Active Coupons',
+    targetTab: 'marketing',
+  },
+  {
+    id: 'ext-realtime-inbox',
+    name: 'Direct Customer ↔ Admin Live Inbox',
+    category: 'Customer Support',
+    description:
+      'Real-time Socket.IO messaging threads with product cards, private deliverable links, quick-reply templates, and throttled email alerts.',
+    status: 'active',
+    planLabel: 'Socket.IO · Active',
+    targetTab: 'messages',
+  },
+];
+
+export function deriveWooServiceType(
+  category: ProductCategory,
+  explicit?: WooServiceType
+): WooServiceType {
+  if (explicit) return explicit;
+  if (category === 'Maintenance & Retainers') return 'subscription';
+  if (category === 'Browser Extensions & Plugins' || category === 'UI/UX & Productivity Systems') {
+    return 'digital';
+  }
+  if (category === 'APIs, Cloud & Integrations' || category === 'AI Systems & Automations') {
+    return 'integration';
+  }
+  return 'booking';
+}
 
 export function slugifyProductName(name: string): string {
   return name
@@ -224,6 +330,7 @@ export function getProductPublicView(
   return {
     ...entry,
     slug: entry.slug || slugifyProductName(entry.name),
+    serviceType: deriveWooServiceType(entry.category, entry.serviceType),
     stockStatus: deriveWooStockStatus(availableStock),
     reservedStock,
     availableStock,
@@ -235,6 +342,7 @@ export function queryAndSortProducts(
   products: ProductPublicView[],
   filters: {
     category?: 'All' | ProductCategory;
+    serviceType?: 'All' | WooServiceType;
     search?: string;
     minPriceCents?: number;
     maxPriceCents?: number;
@@ -247,6 +355,13 @@ export function queryAndSortProducts(
     if (filters.category && filters.category !== 'All' && p.category !== filters.category) {
       return false;
     }
+    if (
+      filters.serviceType &&
+      filters.serviceType !== 'All' &&
+      p.serviceType !== filters.serviceType
+    ) {
+      return false;
+    }
     if (typeof filters.minPriceCents === 'number' && p.priceCents < filters.minPriceCents) {
       return false;
     }
@@ -257,7 +372,7 @@ export function queryAndSortProducts(
       return false;
     }
     if (q) {
-      const hay = `${p.name} ${p.sku} ${p.category} ${p.tagline} ${p.description} ${p.slug}`.toLowerCase();
+      const hay = `${p.name} ${p.sku} ${p.category} ${p.serviceType} ${p.tagline} ${p.description} ${p.slug}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;

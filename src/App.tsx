@@ -6,6 +6,7 @@ import { CartPageView } from './components/CartPageView';
 import { CheckoutPageView } from './components/CheckoutPageView';
 import { EntryAccessGate } from './components/EntryAccessGate';
 import { Header, type AppPage } from './components/Header';
+import { LandingWelcomeView } from './components/LandingWelcomeView';
 import { LedgerModal } from './components/LedgerModal';
 import { ShopArchiveView } from './components/ShopArchiveView';
 import { SingleProductView } from './components/SingleProductView';
@@ -138,12 +139,42 @@ export default function App() {
     open: false,
     tab: 'inventory',
   });
+  const [gateState, setGateState] = useState<{
+    open: boolean;
+    role: 'customer' | 'admin' | 'guest';
+  }>(() => {
+    const isAdminDirect = initialRoute.page === 'admin';
+    const params =
+      typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+    const isContactDirect = Boolean(
+      params?.get('contact') === 'general' ||
+        (typeof window !== 'undefined' &&
+          (window.location.pathname === '/contact' || window.location.hash === '#contact'))
+    );
+    const hasProtectedRoute = Boolean(
+      initialRoute.page !== 'store' ||
+        params?.has('reset') ||
+        params?.has('verify') ||
+        params?.has('magic') ||
+        params?.has('product')
+    );
+    return {
+      open: isAdminDirect || isContactDirect || hasProtectedRoute,
+      role: isAdminDirect ? 'admin' : isContactDirect ? 'guest' : 'customer',
+    };
+  });
 
   useEffect(() => {
     const syncFromLocation = () => {
       const parsed = parseLocationRoute();
       setActivePage(parsed.page);
       setActiveProductSlug(parsed.productSlug);
+      if (!authToken && parsed.page !== 'store') {
+        setGateState({
+          open: true,
+          role: parsed.page === 'admin' ? 'admin' : 'customer',
+        });
+      }
     };
     window.addEventListener('popstate', syncFromLocation);
     window.addEventListener('hashchange', syncFromLocation);
@@ -151,7 +182,7 @@ export default function App() {
       window.removeEventListener('popstate', syncFromLocation);
       window.removeEventListener('hashchange', syncFromLocation);
     };
-  }, []);
+  }, [authToken]);
 
   // Load server presence config and process magic-link or verification tokens from URL
   useEffect(() => {
@@ -437,6 +468,7 @@ export default function App() {
     setReceivedOrder(null);
     setAccountSection('dashboard');
     setActivePage('store');
+    setGateState({ open: false, role: 'customer' });
     if (window.location.pathname !== '/' || window.location.search || window.location.hash) {
       window.history.replaceState(null, '', '/');
     }
@@ -501,6 +533,7 @@ export default function App() {
         onContactUs={handleContactUs}
         onOpenBag={() => setBagOpen(true)}
         onOpenLedger={(tab) => setLedgerState({ open: true, tab })}
+        onOpenGate={(role = 'customer') => setGateState({ open: true, role })}
         onLogout={isAuthenticated ? handleLogout : undefined}
       />
 
@@ -733,11 +766,12 @@ export default function App() {
               }
             />
           </>
+        ) : !isAuthenticated ? (
+          <LandingWelcomeView
+            onGetStarted={(role = 'customer') => setGateState({ open: true, role })}
+          />
         ) : (
-          <div
-            aria-hidden={!isAuthenticated}
-            className={!isAuthenticated ? 'pointer-events-none select-none' : undefined}
-          >
+          <div>
             {canAccessStorefront && (storeNotice || errorMessage) && (
               <div className="max-w-[1280px] mx-auto px-6 pt-6 space-y-3">
                 <StoreNoticeBanner
@@ -825,17 +859,21 @@ export default function App() {
           </div>
         )}
 
-        {!isAuthenticated && (
+        {!isAuthenticated && gateState.open && (
           <EntryAccessGate
-            initialRole={activePage === 'admin' ? 'admin' : 'customer'}
+            initialRole={gateState.role}
             resetTokenFromUrl={resetTokenFromUrl}
-            onAuthSuccess={handleAuthSuccess}
+            onAuthSuccess={(user, token, initialGuestMsg) => {
+              setGateState({ open: false, role: 'customer' });
+              handleAuthSuccess(user, token, initialGuestMsg);
+            }}
             onClearUrlTokens={() => {
               setResetTokenFromUrl(null);
               if (window.location.search) {
                 window.history.replaceState(null, '', '/');
               }
             }}
+            onClose={() => setGateState((prev) => ({ ...prev, open: false }))}
           />
         )}
       </main>
@@ -856,6 +894,42 @@ export default function App() {
             <span aria-hidden="true">·</span>
             <span>+251902452700</span>
           </div>
+
+          {!isAuthenticated && (
+            <div className="flex flex-wrap items-center gap-5">
+              <button
+                type="button"
+                onClick={() => setGateState({ open: true, role: 'customer' })}
+                className="hover:text-[#003B8E] transition-colors cursor-pointer"
+              >
+                Get Started
+              </button>
+              <a
+                href="/#landing-services"
+                onClick={(e) => {
+                  e.preventDefault();
+                  document.getElementById('landing-services')?.scrollIntoView({ behavior: 'smooth' });
+                }}
+                className="hover:text-[#003B8E] transition-colors"
+              >
+                Services
+              </a>
+              <button
+                type="button"
+                onClick={() => setGateState({ open: true, role: 'guest' })}
+                className="hover:text-[#003B8E] transition-colors cursor-pointer"
+              >
+                Contact Admin
+              </button>
+              <button
+                type="button"
+                onClick={() => setGateState({ open: true, role: 'admin' })}
+                className="hover:text-[#003B8E] transition-colors cursor-pointer"
+              >
+                Admin Console
+              </button>
+            </div>
+          )}
 
           {canAccessStorefront && (
             <div className="flex flex-wrap items-center gap-5">

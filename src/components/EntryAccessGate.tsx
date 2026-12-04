@@ -7,6 +7,7 @@ import {
   ShieldCheck,
   UserCheck,
   UserPlus,
+  X,
 } from 'lucide-react';
 import {
   validateAdminClaimInput,
@@ -31,6 +32,7 @@ interface EntryAccessGateProps {
   resetTokenFromUrl: string | null;
   onAuthSuccess: (user: PublicUser, token: string, initialGuestMessage?: string) => void;
   onClearUrlTokens?: () => void;
+  onClose?: () => void;
 }
 
 export function EntryAccessGate({
@@ -38,6 +40,7 @@ export function EntryAccessGate({
   resetTokenFromUrl,
   onAuthSuccess,
   onClearUrlTokens,
+  onClose,
 }: EntryAccessGateProps) {
   const [role, setRole] = useState<EntryRole>(() =>
     resetTokenFromUrl ? 'customer' : initialRole
@@ -96,6 +99,17 @@ export function EntryAccessGate({
       setResetConfirmForm((prev) => ({ ...prev, token: resetTokenFromUrl }));
     }
   }, [resetTokenFromUrl]);
+
+  useEffect(() => {
+    if (!onClose) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   useEffect(() => {
     let active = true;
@@ -383,37 +397,50 @@ export function EntryAccessGate({
         data-testid="entry-access-modal"
         className="w-full max-w-[780px] my-auto bg-white border border-slate-200 rounded-2xl shadow-2xl overflow-hidden max-h-[calc(100vh-2rem)] flex flex-col"
       >
-        {/* Modal Header */}
-        <div className="px-6 py-5 sm:px-8 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4 bg-white shrink-0">
+        {/* Modal Header: WooCommerce-style Get Started Onboarding */}
+        <div className="px-6 py-5 sm:px-8 border-b border-slate-200 flex items-center justify-between gap-4 bg-white shrink-0">
           <div className="space-y-1">
             <p className="text-xs font-semibold text-[#C2410C]">
-              Yara Technologies · Sign In or Sign Up
+              Yara Technologies · Get Started
             </p>
             <h2
               id="entry-gate-title"
               className="text-xl sm:text-2xl font-bold text-[#002B6B] tracking-tight"
             >
-              Authenticate before accessing platform pages
+              Welcome to Yara Storefront — choose how to get started
             </h2>
           </div>
-          <img
-            src="/assets/aistudio/Yara_Technologies_Logo_with_Digital_Swoosh_553a5101.png"
-            alt="Yara Technologies"
-            className="h-10 w-auto object-contain shrink-0"
-          />
+          <div className="flex items-center gap-3 shrink-0">
+            <img
+              src="/assets/aistudio/Yara_Technologies_Logo_with_Digital_Swoosh_553a5101.png"
+              alt="Yara Technologies"
+              className="h-10 w-auto object-contain hidden sm:block shrink-0"
+            />
+            {onClose && (
+              <button
+                type="button"
+                data-testid="entry-gate-close"
+                onClick={onClose}
+                aria-label="Back to landing view"
+                className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Scrollable Modal Body */}
         <div className="p-6 sm:p-8 space-y-5 overflow-y-auto">
           <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-            Sign in or sign up as a <strong>Customer</strong> or <strong>Admin</strong> to unlock service packages, live sprint booking, checkout, and dashboard pages. Only <strong>Guests</strong> can message Admin directly without logging in.
+            Pick your starting path: <strong>01. Customer Account</strong> unlocks our Shop Catalog, Sprint Bookings, Subscriptions, Extensions, and Checkout in ETB. <strong>02. Store Admin</strong> opens your WooCommerce Home Setup, Orders, Analytics, Extensions &amp; Live Inbox. Only <strong>03. Guest Support</strong> chats directly without signing in.
           </p>
 
-          {/* Primary Role Switcher */}
+          {/* Primary Onboarding Step Switcher */}
           <div
             role="tablist"
             aria-label="Choose access role"
-            className="grid grid-cols-1 sm:grid-cols-3 gap-2 p-1.5 bg-slate-100 rounded-xl"
+            className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 p-1.5 bg-slate-100 rounded-xl"
           >
             <button
               type="button"
@@ -421,14 +448,23 @@ export function EntryAccessGate({
               aria-selected={role === 'customer'}
               data-testid="gate-role-customer"
               onClick={() => switchRole('customer')}
-              className={`inline-flex items-center justify-center gap-2 min-h-[42px] px-3 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+              className={`flex flex-col items-start gap-0.5 px-3.5 py-2.5 text-left rounded-lg transition-colors cursor-pointer ${
                 role === 'customer'
                   ? 'bg-[#003B8E] text-white shadow-sm'
                   : 'text-slate-700 hover:text-[#003B8E]'
               }`}
             >
-              <UserCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>Customer</span>
+              <span className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold whitespace-nowrap">
+                <UserCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>01. Customer</span>
+              </span>
+              <span
+                className={`text-[11px] ${
+                  role === 'customer' ? 'text-blue-100' : 'text-slate-500'
+                }`}
+              >
+                Shop catalog &amp; checkout
+              </span>
             </button>
 
             <button
@@ -437,14 +473,23 @@ export function EntryAccessGate({
               aria-selected={role === 'admin'}
               data-testid="gate-role-admin"
               onClick={() => switchRole('admin')}
-              className={`inline-flex items-center justify-center gap-2 min-h-[42px] px-3 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+              className={`flex flex-col items-start gap-0.5 px-3.5 py-2.5 text-left rounded-lg transition-colors cursor-pointer ${
                 role === 'admin'
                   ? 'bg-[#003B8E] text-white shadow-sm'
                   : 'text-slate-700 hover:text-[#003B8E]'
               }`}
             >
-              <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>Admin</span>
+              <span className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold whitespace-nowrap">
+                <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>02. Store Admin</span>
+              </span>
+              <span
+                className={`text-[11px] ${
+                  role === 'admin' ? 'text-blue-100' : 'text-slate-500'
+                }`}
+              >
+                WooCommerce console &amp; inbox
+              </span>
             </button>
 
             <button
@@ -453,14 +498,23 @@ export function EntryAccessGate({
               aria-selected={role === 'guest'}
               data-testid="gate-role-guest"
               onClick={() => switchRole('guest')}
-              className={`inline-flex items-center justify-center gap-2 min-h-[42px] px-3 py-2 text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+              className={`flex flex-col items-start gap-0.5 px-3.5 py-2.5 text-left rounded-lg transition-colors cursor-pointer ${
                 role === 'guest'
                   ? 'bg-[#C2410C] text-white shadow-sm'
                   : 'text-slate-700 hover:text-[#C2410C]'
               }`}
             >
-              <MessageSquare className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>Guest Message Admin</span>
+              <span className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold whitespace-nowrap">
+                <MessageSquare className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>03. Guest Chat</span>
+              </span>
+              <span
+                className={`text-[11px] ${
+                  role === 'guest' ? 'text-orange-100' : 'text-slate-500'
+                }`}
+              >
+                Message admin directly
+              </span>
             </button>
           </div>
 

@@ -23,6 +23,18 @@ export type WooSortOption =
   | 'availability'
   | 'sku';
 
+export type WooServiceType = 'booking' | 'digital' | 'subscription' | 'integration';
+
+export interface WooExtensionConfig {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  status: 'active' | 'configured' | 'available';
+  planLabel: string;
+  targetTab: 'orders' | 'services' | 'messages' | 'marketing' | 'settings';
+}
+
 export interface ProductSpec {
   label: string;
   value: string;
@@ -34,6 +46,7 @@ export interface ProductCatalogEntry {
   sku: string;
   name: string;
   category: ProductCategory;
+  serviceType?: WooServiceType;
   edition: string;
   priceCents: number;
   regularPriceCents?: number;
@@ -50,6 +63,7 @@ export interface ProductCatalogEntry {
 
 export interface ProductPublicView extends ProductCatalogEntry {
   slug: string;
+  serviceType: WooServiceType;
   stockStatus: WooStockStatus;
   reservedStock: number;
   availableStock: number;

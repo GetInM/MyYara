@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  ArrowRight,
   BarChart3,
+  Blocks,
   Check,
   CheckCircle2,
   ClipboardList,
   ExternalLink,
+  Home,
   KeyRound,
   Lock,
   LogOut,
@@ -14,7 +17,9 @@ import {
   Package,
   Plus,
   RefreshCw,
+  Settings,
   ShieldCheck,
+  Tag,
   Users,
 } from 'lucide-react';
 import { NotificationBell } from '../components/NotificationBell';
@@ -26,8 +31,14 @@ import {
 } from '../lib/auth';
 import {
   formatCurrency,
+  FREE_SHIPPING_THRESHOLD_CENTS,
   normalizeWooOrderStatus,
+  STANDARD_SHIPPING_CENTS,
+  TAX_RATE,
+  WOO_COUPONS,
   WOO_ORDER_STATUS_META,
+  WOO_PLATFORM_EXTENSIONS,
+  WOO_SERVICE_TYPE_META,
 } from '../lib/inventory';
 import type {
   AttachedProductCard,
@@ -187,7 +198,15 @@ export function AdminPage({
   const [authBusy, setAuthBusy] = useState(false);
 
   const [activeTab, setActiveTab] = useState<
-    'dashboard' | 'orders' | 'services' | 'messages' | 'customers' | 'emails'
+    | 'dashboard'
+    | 'orders'
+    | 'services'
+    | 'messages'
+    | 'customers'
+    | 'marketing'
+    | 'extensions'
+    | 'settings'
+    | 'emails'
   >('dashboard');
 
   const [services, setServices] = useState<ProductPublicView[]>([]);
@@ -895,18 +914,82 @@ export function AdminPage({
     count?: number | string;
     icon: typeof BarChart3;
   }> = [
-    { key: 'dashboard', label: 'Analytics & Home', icon: BarChart3 },
+    { key: 'dashboard', label: 'Home & Analytics', icon: Home },
     { key: 'orders', label: 'Orders', count: orders.length, icon: ClipboardList },
-    { key: 'services', label: 'Products & Pricing', count: services.length, icon: Package },
+    { key: 'services', label: 'Products & Services', count: services.length, icon: Package },
+    { key: 'customers', label: 'Customers', count: customers.length, icon: Users },
+    {
+      key: 'marketing',
+      label: 'Marketing & Coupons',
+      count: Object.keys(WOO_COUPONS).length,
+      icon: Tag,
+    },
+    {
+      key: 'extensions',
+      label: 'Extensions & Modules',
+      count: WOO_PLATFORM_EXTENSIONS.length,
+      icon: Blocks,
+    },
     {
       key: 'messages',
       label: 'Messages Inbox',
       count: unreadMessagesCount > 0 ? `${unreadMessagesCount} new` : conversations.length,
       icon: MessageSquare,
     },
-    { key: 'customers', label: 'Customers', count: customers.length, icon: Users },
+    { key: 'settings', label: 'WooCommerce Settings', icon: Settings },
     { key: 'emails', label: 'Email Outbox', count: emailOutbox.length, icon: Mail },
   ];
+
+  const setupChecklistSteps: Array<{
+    id: string;
+    title: string;
+    detail: string;
+    done: boolean;
+    targetTab: typeof activeTab;
+    cta: string;
+  }> = [
+    {
+      id: 'store-profile',
+      title: 'Store details & ETB currency',
+      detail: 'Addis Ababa, Ethiopia · Ethiopian Birr (ETB) · 15% VAT configured.',
+      done: true,
+      targetTab: 'settings',
+      cta: 'Review settings',
+    },
+    {
+      id: 'catalog-products',
+      title: 'Publish software, extension & retainer products',
+      detail: `${services.length} engineering packages active across Bookings, Plugins, APIs & Subscriptions.`,
+      done: services.length > 0,
+      targetTab: 'services',
+      cta: 'Manage products',
+    },
+    {
+      id: 'woo-extensions',
+      title: 'Activate WooCommerce Bookings, Subscriptions & Gateways',
+      detail: `${WOO_PLATFORM_EXTENSIONS.length} WooCommerce modules running (10-min slot holds, Chapa/Telebirr/Card ready).`,
+      done: true,
+      targetTab: 'extensions',
+      cta: 'View extensions',
+    },
+    {
+      id: 'coupons-marketing',
+      title: 'Configure promo coupons & customer notifications',
+      detail: 'YARA10 (10% kickoff) and STARTUP5 (5% builder credit) live at checkout.',
+      done: true,
+      targetTab: 'marketing',
+      cta: 'Open marketing',
+    },
+    {
+      id: 'live-orders-inbox',
+      title: 'Respond to inquiries & fulfill WooCommerce orders',
+      detail: `${orders.length} orders recorded · ${conversations.length} customer/guest threads.`,
+      done: orders.length > 0 || conversations.length > 0,
+      targetTab: conversations.length > 0 ? 'messages' : 'orders',
+      cta: conversations.length > 0 ? 'Open inbox' : 'View orders',
+    },
+  ];
+  const completedChecklistCount = setupChecklistSteps.filter((s) => s.done).length;
 
   return (
     <section
@@ -1214,6 +1297,59 @@ export function AdminPage({
             <div className="lg:col-span-9 min-w-0 space-y-6">
               {activeTab === 'dashboard' && (
                 <div data-testid="admin-dashboard-view" className="space-y-6">
+                  {/* WooCommerce Home Onboarding & Get Started Checklist */}
+                  <div
+                    data-testid="woo-admin-setup-checklist"
+                    className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
+                      <div className="space-y-0.5">
+                        <p className="text-xs font-semibold text-[#C2410C]">
+                          WooCommerce Store Setup
+                        </p>
+                        <h2 className="text-lg font-bold text-[#002B6B]">
+                          Get started with Yara Storefront
+                        </h2>
+                      </div>
+                      <span className="font-mono tabular-nums text-xs font-semibold text-[#003B8E] bg-blue-50 border border-blue-200 px-3 py-1 rounded-lg">
+                        {completedChecklistCount} of {setupChecklistSteps.length} tasks completed
+                      </span>
+                    </div>
+
+                    <div className="divide-y divide-slate-100">
+                      {setupChecklistSteps.map((step, idx) => (
+                        <div
+                          key={step.id}
+                          className="py-3 flex flex-wrap items-center justify-between gap-3"
+                        >
+                          <div className="flex items-start gap-3 min-w-0">
+                            <span
+                              className={`mt-0.5 w-5 h-5 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0 ${
+                                step.done
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {step.done ? <Check className="w-3.5 h-3.5" aria-hidden="true" /> : idx + 1}
+                            </span>
+                            <div className="min-w-0">
+                              <p className="text-sm font-semibold text-slate-900">{step.title}</p>
+                              <p className="text-xs text-slate-600">{step.detail}</p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab(step.targetTab)}
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-[#003B8E] hover:underline whitespace-nowrap cursor-pointer"
+                          >
+                            <span>{step.cta}</span>
+                            <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
                   {/* WooCommerce Overview KPI Grid */}
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                     <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1">
@@ -1919,6 +2055,163 @@ export function AdminPage({
                       </tbody>
                     </table>
                   )}
+                </div>
+              )}
+
+              {activeTab === 'marketing' && (
+                <div data-testid="admin-marketing-view" className="space-y-5">
+                  <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
+                    <div className="space-y-1 pb-3 border-b border-slate-100">
+                      <h2 className="text-lg font-bold text-[#002B6B]">
+                        WooCommerce Coupons &amp; Promotions
+                      </h2>
+                      <p className="text-xs text-slate-600">
+                        Active server-verified promo codes available to Customers on Cart and Checkout pages.
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {Object.values(WOO_COUPONS).map((cpn) => {
+                        const redemptions = orders.filter(
+                          (o) => o.totals.couponCode === cpn.code
+                        ).length;
+                        return (
+                          <div
+                            key={cpn.code}
+                            className="border border-slate-200 rounded-xl p-5 space-y-2 bg-[#f8f9fa]"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono text-base font-bold text-[#002B6B]">
+                                {cpn.code}
+                              </span>
+                              <span className="font-mono tabular-nums text-xs font-semibold text-[#C2410C]">
+                                {cpn.discountPercent}% OFF · {redemptions} used
+                              </span>
+                            </div>
+                            <p className="text-xs text-slate-600">{cpn.description}</p>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {activeTab === 'extensions' && (
+                <div data-testid="admin-extensions-view" className="space-y-5">
+                  <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
+                    <div className="space-y-1 pb-3 border-b border-slate-100">
+                      <h2 className="text-lg font-bold text-[#002B6B]">
+                        WooCommerce Extensions &amp; Storefront Services
+                      </h2>
+                      <p className="text-xs text-slate-600">
+                        Core and specialized WooCommerce capabilities running inside Yara Technologies for Sprint Bookings, Subscriptions, Gateways, Taxes, and Messaging.
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {WOO_PLATFORM_EXTENSIONS.map((ext) => (
+                        <article
+                          key={ext.id}
+                          className="border border-slate-200 rounded-xl p-5 flex flex-col justify-between gap-3 bg-white"
+                        >
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <span className="font-semibold text-[#C2410C]">{ext.category}</span>
+                              <span className="font-mono text-emerald-700 font-medium">
+                                {ext.planLabel}
+                              </span>
+                            </div>
+                            <h3 className="text-sm font-bold text-[#002B6B]">{ext.name}</h3>
+                            <p className="text-xs text-slate-600 leading-relaxed">
+                              {ext.description}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab(ext.targetTab)}
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-[#003B8E] hover:underline self-start cursor-pointer"
+                          >
+                            <span>Manage in Workspace</span>
+                            <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </article>
+                      ))}
+                    </div>
+
+                    <div className="pt-4 border-t border-slate-100 space-y-2">
+                      <h3 className="text-sm font-bold text-[#002B6B]">
+                        Active Product Service Models in Catalog
+                      </h3>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                        {(Object.keys(WOO_SERVICE_TYPE_META) as Array<keyof typeof WOO_SERVICE_TYPE_META>).map(
+                          (st) => {
+                            const count = services.filter((s) => s.serviceType === st).length;
+                            return (
+                              <div
+                                key={st}
+                                className="p-3 rounded-xl bg-[#f8f9fa] border border-slate-200 space-y-0.5"
+                              >
+                                <p className="font-semibold text-slate-900">
+                                  {WOO_SERVICE_TYPE_META[st].label}
+                                </p>
+                                <p className="font-mono tabular-nums text-[#003B8E] font-semibold">
+                                  {count} active
+                                </p>
+                              </div>
+                            );
+                          }
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {activeTab === 'settings' && (
+                <div data-testid="admin-settings-view" className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-6">
+                  <div className="space-y-1 pb-3 border-b border-slate-100">
+                    <h2 className="text-lg font-bold text-[#002B6B]">
+                      WooCommerce Store Settings
+                    </h2>
+                    <p className="text-xs text-slate-600">
+                      Authoritative Storefront defaults enforced across Cart, Checkout, and Admin reporting.
+                    </p>
+                  </div>
+
+                  <dl className="grid grid-cols-1 md:grid-cols-2 gap-5 text-sm">
+                    <div className="p-4 rounded-xl bg-[#f8f9fa] border border-slate-200 space-y-1">
+                      <dt className="text-xs font-semibold text-slate-500">Store Owner &amp; Support</dt>
+                      <dd className="font-semibold text-[#002B6B]">
+                        Abdulaziz Alemu · Yara Technologies
+                      </dd>
+                      <dd className="text-xs text-slate-600">
+                        abdulazizalemu0@gmail.com · +251902452700 / +251909639595
+                      </dd>
+                    </div>
+                    <div className="p-4 rounded-xl bg-[#f8f9fa] border border-slate-200 space-y-1">
+                      <dt className="text-xs font-semibold text-slate-500">Selling Location &amp; Currency</dt>
+                      <dd className="font-semibold text-[#002B6B]">Ethiopia (Ethiopian Birr · ETB)</dd>
+                      <dd className="text-xs text-slate-600">Prices formatted in ETB without decimal clutter</dd>
+                    </div>
+                    <div className="p-4 rounded-xl bg-[#f8f9fa] border border-slate-200 space-y-1">
+                      <dt className="text-xs font-semibold text-slate-500">Onboarding &amp; Tax Calculation</dt>
+                      <dd className="font-semibold text-[#002B6B] tabular-nums">
+                        {Math.round(TAX_RATE * 100)}% VAT · Onboarding {formatCurrency(STANDARD_SHIPPING_CENTS)}
+                      </dd>
+                      <dd className="text-xs text-slate-600 tabular-nums">
+                        Complimentary onboarding threshold: {formatCurrency(FREE_SHIPPING_THRESHOLD_CENTS)}
+                      </dd>
+                    </div>
+                    <div className="p-4 rounded-xl bg-[#f8f9fa] border border-slate-200 space-y-1">
+                      <dt className="text-xs font-semibold text-slate-500">Inventory Hold &amp; Payments</dt>
+                      <dd className="font-semibold text-[#002B6B]">
+                        10-Minute Slot Hold + Card Tokenization
+                      </dd>
+                      <dd className="text-xs text-slate-600">
+                        Strict JWT + server RBAC isolation across Customer, Admin, and Guest sessions
+                      </dd>
+                    </div>
+                  </dl>
                 </div>
               )}
 

@@ -421,6 +421,7 @@ class InventoryStore {
     sessionId: string,
     filters: {
       category?: 'All' | ProductCategory;
+      serviceType?: 'All' | import('../lib/types').WooServiceType;
       search?: string;
       minPriceCents?: number;
       maxPriceCents?: number;
