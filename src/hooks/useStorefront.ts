@@ -4,6 +4,7 @@ import type {
   OrderRecord,
   ProductPublicView,
   ShippingDetails,
+  StoreNoticeRecord,
 } from '../lib/types';
 
 function getOrCreateSessionId(): string {
@@ -44,17 +45,20 @@ export interface CheckoutPayload {
   idempotencyKey: string;
 }
 
-export function useStorefront(authToken?: string | null) {
+export function useStorefront(authToken?: string | null, canAccessCatalog: boolean = false) {
   const [sessionId] = useState<string>(() => getOrCreateSessionId());
   const [snapshot, setSnapshot] = useState<CatalogSnapshotResponse | null>(null);
   const [myOrders, setMyOrders] = useState<OrderRecord[]>([]);
   const [recentActivity, setRecentActivity] = useState<RecentOrderActivity[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [storeNotice, setStoreNotice] = useState<StoreNoticeRecord | null>(null);
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
   const [streamConnected, setStreamConnected] = useState<boolean>(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const serverClockOffsetRef = useRef<number>(0);
+
+  const authorized = Boolean(authToken && canAccessCatalog);
 
   const applySnapshot = useCallback((next: CatalogSnapshotResponse) => {
     if (typeof next.serverTime === 'number') {
@@ -65,9 +69,13 @@ export function useStorefront(authToken?: string | null) {
   }, []);
 
   const refreshOrders = useCallback(async () => {
+    if (!authorized || !authToken) return;
     try {
       const res = await fetch('/api/orders', {
-        headers: { 'X-Session-Id': sessionId },
+        headers: {
+          'X-Session-Id': sessionId,
+          Authorization: `Bearer ${authToken}`,
+        },
       });
       if (!res.ok) return;
       const data = await res.json();
@@ -76,12 +84,20 @@ export function useStorefront(authToken?: string | null) {
     } catch {
       // Non-fatal orders fetch error
     }
-  }, [sessionId]);
+  }, [authToken, authorized, sessionId]);
 
   const fetchCatalog = useCallback(async () => {
+    if (!authorized || !authToken) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
     try {
       const res = await fetch('/api/catalog', {
-        headers: { 'X-Session-Id': sessionId },
+        headers: {
+          'X-Session-Id': sessionId,
+          Authorization: `Bearer ${authToken}`,
+        },
       });
       if (!res.ok) {
         throw new Error('Unable to load catalog inventory.');
@@ -94,63 +110,105 @@ export function useStorefront(authToken?: string | null) {
     } finally {
       setLoading(false);
     }
-  }, [applySnapshot, sessionId]);
+  }, [applySnapshot, authToken, authorized, sessionId]);
 
   useEffect(() => {
-    fetchCatalog();
-    refreshOrders();
-  }, [fetchCatalog, refreshOrders]);
+    if (!authorized) {
+      setSnapshot(null);
+      setMyOrders([]);
+      setRecentActivity([]);
+      setStreamConnected(false);
+      setErrorMessage(null);
+      setStoreNotice(null);
+      setLoading(false);
+      return;
+    }
+    void fetchCatalog();
+    void refreshOrders();
+  }, [authorized, fetchCatalog, refreshOrders]);
 
+  // Authenticated SSE stream via fetch ReadableStream so credentials stay in Authorization headers
   useEffect(() => {
-    let source: EventSource | null = null;
+    if (!authorized || !authToken) return;
+    let controller: AbortController | null = null;
     let reconnectTimer: number | null = null;
     let disposed = false;
 
-    const connect = () => {
+    const connect = async () => {
       if (disposed) return;
-      source = new EventSource(`/api/inventory/stream?sessionId=${encodeURIComponent(sessionId)}`);
+      controller = new AbortController();
+      try {
+        const response = await fetch(
+          `/api/inventory/stream?sessionId=${encodeURIComponent(sessionId)}`,
+          {
+            headers: {
+              Authorization: `Bearer ${authToken}`,
+              Accept: 'text/event-stream',
+            },
+            signal: controller.signal,
+          }
+        );
 
-      const handleEvent = (event: MessageEvent) => {
-        try {
-          const parsed = JSON.parse(event.data) as CatalogSnapshotResponse;
-          applySnapshot(parsed);
-        } catch {
-          // Ignore malformed event frame
+        if (!response.ok || !response.body) {
+          throw new Error('Stream unavailable');
         }
-      };
 
-      source.addEventListener('inventory:snapshot', handleEvent);
-      source.addEventListener('inventory:updated', handleEvent);
-      source.addEventListener('inventory:restocked', handleEvent);
-      source.addEventListener('reservation:expired', handleEvent);
-      source.addEventListener('order:confirmed', (event) => {
-        handleEvent(event);
-        refreshOrders();
-      });
-
-      source.onopen = () => {
         setStreamConnected(true);
-      };
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
 
-      source.onerror = () => {
-        setStreamConnected(false);
-        source?.close();
-        if (!disposed) {
-          reconnectTimer = window.setTimeout(connect, 2500);
+        while (!disposed) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split('\n\n');
+          buffer = frames.pop() ?? '';
+
+          for (const frame of frames) {
+            if (!frame.trim() || frame.startsWith(':')) continue;
+            let eventName = 'message';
+            const dataLines: string[] = [];
+            for (const line of frame.split('\n')) {
+              if (line.startsWith('event:')) {
+                eventName = line.slice(6).trim();
+              } else if (line.startsWith('data:')) {
+                dataLines.push(line.slice(5).trim());
+              }
+            }
+            if (dataLines.length === 0) continue;
+            try {
+              const parsed = JSON.parse(dataLines.join('\n')) as CatalogSnapshotResponse;
+              applySnapshot(parsed);
+              if (eventName === 'order:confirmed') {
+                void refreshOrders();
+              }
+            } catch {
+              // Ignore malformed event payload
+            }
+          }
         }
-      };
+      } catch {
+        setStreamConnected(false);
+      }
+
+      if (!disposed) {
+        setStreamConnected(false);
+        reconnectTimer = window.setTimeout(() => {
+          void connect();
+        }, 2500);
+      }
     };
 
-    connect();
+    void connect();
 
     return () => {
       disposed = true;
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
-      source?.close();
+      controller?.abort();
     };
-  }, [applySnapshot, refreshOrders, sessionId]);
+  }, [applySnapshot, authToken, authorized, refreshOrders, sessionId]);
 
-  // 1-second local clock tick strictly for rendering reservation countdown timers
   useEffect(() => {
     const hasActiveReservations = (snapshot?.cart.items.length ?? 0) > 0;
     if (!hasActiveReservations) return;
@@ -165,53 +223,137 @@ export function useStorefront(authToken?: string | null) {
       productId: string,
       qty: number
     ): Promise<{ ok: boolean; message?: string }> => {
+      if (!authorized || !authToken) {
+        return { ok: false, message: 'Sign in as a Customer to add services to cart.' };
+      }
       setActionBusyId(productId);
       setErrorMessage(null);
       try {
-        const res = await fetch(`/api/cart/items/${encodeURIComponent(productId)}`, {
-          method: 'PUT',
+        const res = await fetch('/api/store/cart/add-item', {
+          method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             'X-Session-Id': sessionId,
+            Authorization: `Bearer ${authToken}`,
           },
-          body: JSON.stringify({ qty }),
+          body: JSON.stringify({ productId, quantity: qty }),
         });
         const data = await res.json();
         if (data.snapshot) {
           applySnapshot(data.snapshot);
         }
         if (!res.ok) {
-          const msg = data.message || 'Unable to update reservation.';
+          const msg = data.message || 'Unable to update cart.';
           setErrorMessage(msg);
+          setStoreNotice({
+            id: `notice_err_${Date.now()}`,
+            type: 'error',
+            text: msg,
+          });
           return { ok: false, message: msg };
+        }
+        if (qty === 0) {
+          setStoreNotice({
+            id: `notice_rem_${Date.now()}`,
+            type: 'info',
+            text: 'Service removed from your cart and slot returned to catalog.',
+          });
+        } else if (data.notice) {
+          setStoreNotice(data.notice);
         }
         return { ok: true };
       } catch {
-        const msg = 'Network error while reserving stock.';
+        const msg = 'Network error while updating cart.';
         setErrorMessage(msg);
         return { ok: false, message: msg };
       } finally {
         setActionBusyId(null);
       }
     },
-    [applySnapshot, sessionId]
+    [applySnapshot, authToken, authorized, sessionId]
   );
 
-  const clearCart = useCallback(async () => {
-    setActionBusyId('clear-cart');
+  const applyCoupon = useCallback(
+    async (code: string): Promise<{ ok: boolean; message: string }> => {
+      if (!authorized || !authToken) {
+        return { ok: false, message: 'Sign in as a Customer to apply coupon codes.' };
+      }
+      setActionBusyId('coupon');
+      try {
+        const res = await fetch('/api/store/cart/apply-coupon', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Session-Id': sessionId,
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({ code }),
+        });
+        const data = await res.json();
+        if (data.snapshot) {
+          applySnapshot(data.snapshot);
+        }
+        if (!res.ok) {
+          const msg = data.message || 'Invalid coupon code.';
+          setStoreNotice({ id: `notice_cpn_err_${Date.now()}`, type: 'error', text: msg });
+          return { ok: false, message: msg };
+        }
+        setStoreNotice({ id: `notice_cpn_ok_${Date.now()}`, type: 'success', text: data.message });
+        return { ok: true, message: data.message };
+      } catch {
+        return { ok: false, message: 'Network error while validating coupon.' };
+      } finally {
+        setActionBusyId(null);
+      }
+    },
+    [applySnapshot, authToken, authorized, sessionId]
+  );
+
+  const removeCoupon = useCallback(async () => {
+    if (!authorized || !authToken) return;
+    setActionBusyId('coupon');
     try {
-      const res = await fetch('/api/cart', {
+      const res = await fetch('/api/store/cart/remove-coupon', {
         method: 'DELETE',
-        headers: { 'X-Session-Id': sessionId },
+        headers: {
+          'X-Session-Id': sessionId,
+          Authorization: `Bearer ${authToken}`,
+        },
       });
       const data = await res.json();
       if (data.snapshot) {
         applySnapshot(data.snapshot);
       }
+      setStoreNotice({ id: `notice_cpn_rm_${Date.now()}`, type: 'info', text: 'Coupon removed.' });
     } finally {
       setActionBusyId(null);
     }
-  }, [applySnapshot, sessionId]);
+  }, [applySnapshot, authToken, authorized, sessionId]);
+
+  const clearCart = useCallback(async () => {
+    if (!authorized || !authToken) return;
+    setActionBusyId('clear-cart');
+    try {
+      const res = await fetch('/api/cart', {
+        method: 'DELETE',
+        headers: {
+          'X-Session-Id': sessionId,
+          Authorization: `Bearer ${authToken}`,
+        },
+      });
+      const data = await res.json();
+      if (data.snapshot) {
+        applySnapshot(data.snapshot);
+      }
+      setStoreNotice({
+        id: `notice_clr_${Date.now()}`,
+        type: 'info',
+        text: 'Cart emptied and held sprint slots returned to inventory.',
+      });
+    } finally {
+      setActionBusyId(null);
+    }
+  }, [applySnapshot, authToken, authorized, sessionId]);
 
   const submitCheckout = useCallback(
     async (
@@ -220,6 +362,9 @@ export function useStorefront(authToken?: string | null) {
       | { ok: true; order: OrderRecord }
       | { ok: false; message: string; fieldErrors?: Record<string, string> }
     > => {
+      if (!authorized || !authToken) {
+        return { ok: false, message: 'Sign in as a Customer to complete checkout.' };
+      }
       setErrorMessage(null);
       try {
         const tokenRes = await fetch('/api/payments/tokenize', {
@@ -227,6 +372,7 @@ export function useStorefront(authToken?: string | null) {
           headers: {
             'Content-Type': 'application/json',
             'X-Session-Id': sessionId,
+            Authorization: `Bearer ${authToken}`,
           },
           body: JSON.stringify(payload.card),
         });
@@ -239,21 +385,17 @@ export function useStorefront(authToken?: string | null) {
           };
         }
 
-        const checkoutHeaders: Record<string, string> = {
-          'Content-Type': 'application/json',
-          'X-Session-Id': sessionId,
-        };
-        if (authToken) {
-          checkoutHeaders.Authorization = `Bearer ${authToken}`;
-        }
-
-        const checkoutRes = await fetch('/api/checkout', {
+        const checkoutRes = await fetch('/api/store/checkout', {
           method: 'POST',
-          headers: checkoutHeaders,
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Session-Id': sessionId,
+            Authorization: `Bearer ${authToken}`,
+          },
           body: JSON.stringify({
             paymentToken: tokenData.tokenId,
             idempotencyKey: payload.idempotencyKey,
-            shipping: payload.shipping,
+            billing: payload.shipping,
           }),
         });
         const checkoutData = await checkoutRes.json();
@@ -269,6 +411,13 @@ export function useStorefront(authToken?: string | null) {
         }
 
         await refreshOrders();
+        setStoreNotice({
+          id: `notice_ord_${Date.now()}`,
+          type: 'success',
+          text: `Order #${checkoutData.order.orderId} received and set to Processing.`,
+          actionLabel: 'View orders',
+          actionTarget: 'account',
+        });
         return { ok: true, order: checkoutData.order };
       } catch {
         return {
@@ -277,19 +426,19 @@ export function useStorefront(authToken?: string | null) {
         };
       }
     },
-    [applySnapshot, authToken, refreshOrders, sessionId]
+    [applySnapshot, authToken, authorized, refreshOrders, sessionId]
   );
 
   const restockCatalog = useCallback(async () => {
+    if (!authorized || !authToken) return;
     setActionBusyId('restock');
     try {
-      const headers: Record<string, string> = { 'X-Session-Id': sessionId };
-      if (authToken) {
-        headers.Authorization = `Bearer ${authToken}`;
-      }
       const res = await fetch('/api/inventory/restock', {
         method: 'POST',
-        headers,
+        headers: {
+          'X-Session-Id': sessionId,
+          Authorization: `Bearer ${authToken}`,
+        },
       });
       const data = await res.json();
       if (data.snapshot) {
@@ -298,7 +447,7 @@ export function useStorefront(authToken?: string | null) {
     } finally {
       setActionBusyId(null);
     }
-  }, [applySnapshot, authToken, sessionId]);
+  }, [applySnapshot, authToken, authorized, sessionId]);
 
   const totalBagCount = useMemo(
     () => (snapshot?.cart.items ?? []).reduce((sum, item) => sum + item.qty, 0),
@@ -325,9 +474,14 @@ export function useStorefront(authToken?: string | null) {
     loading,
     errorMessage,
     clearError: () => setErrorMessage(null),
+    storeNotice,
+    setStoreNotice,
+    clearStoreNotice: () => setStoreNotice(null),
     actionBusyId,
     streamConnected,
     updateCartQty,
+    applyCoupon,
+    removeCoupon,
     clearCart,
     submitCheckout,
     restockCatalog,

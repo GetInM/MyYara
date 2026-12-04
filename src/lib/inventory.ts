@@ -6,15 +6,98 @@ import type {
   OrderRecord,
   PaymentSummary,
   ProductCatalogEntry,
+  ProductCategory,
   ProductPublicView,
   ReservationRecord,
   ShippingDetails,
+  WooOrderStatus,
+  WooSortOption,
+  WooStockStatus,
 } from './types';
 
 export const RESERVATION_TTL_MS = 10 * 60 * 1000;
 export const FREE_SHIPPING_THRESHOLD_CENTS = 2500000; // ETB 25,000
 export const STANDARD_SHIPPING_CENTS = 150000; // ETB 1,500 onboarding & setup
 export const TAX_RATE = 0.15; // 15% VAT
+
+export interface CouponDefinition {
+  code: string;
+  discountPercent: number;
+  description: string;
+  minSubtotalCents?: number;
+}
+
+export const WOO_COUPONS: Record<string, CouponDefinition> = {
+  YARA10: {
+    code: 'YARA10',
+    discountPercent: 10,
+    description: '10% client project kickoff discount',
+  },
+  STARTUP5: {
+    code: 'STARTUP5',
+    discountPercent: 5,
+    description: '5% startup builder credit',
+  },
+};
+
+export const WOO_ORDER_STATUS_META: Record<
+  WooOrderStatus,
+  { label: string; description: string }
+> = {
+  pending: {
+    label: 'Pending payment',
+    description: 'Order received, awaiting payment authorization.',
+  },
+  processing: {
+    label: 'Processing',
+    description: 'Payment confirmed; engineering sprint queued and in progress.',
+  },
+  'on-hold': {
+    label: 'On hold',
+    description: 'Awaiting client kickoff scope confirmation or asset handover.',
+  },
+  completed: {
+    label: 'Completed',
+    description: 'Project deliverables finalized and downloadable.',
+  },
+  cancelled: {
+    label: 'Cancelled',
+    description: 'Order cancelled and sprint slots released.',
+  },
+  refunded: {
+    label: 'Refunded',
+    description: 'Payment refunded and sprint slots released.',
+  },
+};
+
+export function slugifyProductName(name: string): string {
+  return name
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'service';
+}
+
+export function deriveWooStockStatus(availableStock: number): WooStockStatus {
+  if (availableStock <= 0) return 'outofstock';
+  if (availableStock <= 2) return 'lowstock';
+  return 'instock';
+}
+
+export function normalizeWooOrderStatus(status: string | undefined): WooOrderStatus {
+  if (
+    status === 'pending' ||
+    status === 'processing' ||
+    status === 'on-hold' ||
+    status === 'completed' ||
+    status === 'cancelled' ||
+    status === 'refunded'
+  ) {
+    return status;
+  }
+  // Map legacy 'confirmed' orders cleanly to WooCommerce 'processing'
+  return 'processing';
+}
 
 export function formatCurrency(santim: number): string {
   const formatted = new Intl.NumberFormat('en-US', {
@@ -24,24 +107,63 @@ export function formatCurrency(santim: number): string {
   return `ETB ${formatted}`;
 }
 
-export function calculateTotals(items: Array<{ priceCents: number; qty: number }>): CartTotals {
+export function validateCouponCode(
+  rawCode: string,
+  subtotalCents: number
+): { ok: true; coupon: CouponDefinition } | { ok: false; message: string } {
+  const code = rawCode.trim().toUpperCase();
+  if (!code) {
+    return { ok: false, message: 'Enter a promo or coupon code.' };
+  }
+  const found = WOO_COUPONS[code];
+  if (!found) {
+    return {
+      ok: false,
+      message: `Coupon "${code}" does not exist. Try YARA10 or STARTUP5.`,
+    };
+  }
+  if (found.minSubtotalCents && subtotalCents < found.minSubtotalCents) {
+    return {
+      ok: false,
+      message: `Coupon "${code}" requires a minimum spend of ${formatCurrency(found.minSubtotalCents)}.`,
+    };
+  }
+  return { ok: true, coupon: found };
+}
+
+export function calculateTotals(
+  items: Array<{ priceCents: number; qty: number }>,
+  couponCode?: string | null
+): CartTotals {
   const subtotalCents = items.reduce((sum, item) => sum + item.priceCents * item.qty, 0);
   if (subtotalCents === 0) {
     return {
       subtotalCents: 0,
+      discountCents: 0,
+      couponCode: couponCode ?? null,
       shippingCents: 0,
       taxCents: 0,
       totalCents: 0,
       freeShippingThresholdCents: FREE_SHIPPING_THRESHOLD_CENTS,
     };
   }
-  const shippingCents = subtotalCents >= FREE_SHIPPING_THRESHOLD_CENTS ? 0 : STANDARD_SHIPPING_CENTS;
-  const taxCents = Math.round(subtotalCents * TAX_RATE);
+
+  const normalizedCode = couponCode ? couponCode.trim().toUpperCase() : null;
+  const coupon = normalizedCode ? WOO_COUPONS[normalizedCode] : undefined;
+  const discountCents = coupon ? Math.round((subtotalCents * coupon.discountPercent) / 100) : 0;
+  const discountedSubtotal = Math.max(0, subtotalCents - discountCents);
+
+  const shippingCents =
+    discountedSubtotal >= FREE_SHIPPING_THRESHOLD_CENTS ? 0 : STANDARD_SHIPPING_CENTS;
+  const taxCents = Math.round(discountedSubtotal * TAX_RATE);
+
   return {
     subtotalCents,
+    discountCents,
+    couponCode: coupon ? coupon.code : null,
     shippingCents,
     taxCents,
-    totalCents: subtotalCents + shippingCents + taxCents,
+    totalCents: discountedSubtotal + shippingCents + taxCents,
     freeShippingThresholdCents: FREE_SHIPPING_THRESHOLD_CENTS,
   };
 }
@@ -101,17 +223,76 @@ export function getProductPublicView(
 
   return {
     ...entry,
+    slug: entry.slug || slugifyProductName(entry.name),
+    stockStatus: deriveWooStockStatus(availableStock),
     reservedStock,
     availableStock,
     myReservedQty: myReservation ? myReservation.qty : 0,
   };
 }
 
+export function queryAndSortProducts(
+  products: ProductPublicView[],
+  filters: {
+    category?: 'All' | ProductCategory;
+    search?: string;
+    minPriceCents?: number;
+    maxPriceCents?: number;
+    inStockOnly?: boolean;
+    orderby?: WooSortOption;
+  }
+): ProductPublicView[] {
+  const q = (filters.search ?? '').trim().toLowerCase();
+  const filtered = products.filter((p) => {
+    if (filters.category && filters.category !== 'All' && p.category !== filters.category) {
+      return false;
+    }
+    if (typeof filters.minPriceCents === 'number' && p.priceCents < filters.minPriceCents) {
+      return false;
+    }
+    if (typeof filters.maxPriceCents === 'number' && p.priceCents > filters.maxPriceCents) {
+      return false;
+    }
+    if (filters.inStockOnly && p.availableStock <= 0) {
+      return false;
+    }
+    if (q) {
+      const hay = `${p.name} ${p.sku} ${p.category} ${p.tagline} ${p.description} ${p.slug}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const sorted = [...filtered];
+  switch (filters.orderby) {
+    case 'price':
+      sorted.sort((a, b) => a.priceCents - b.priceCents);
+      break;
+    case 'price-desc':
+      sorted.sort((a, b) => b.priceCents - a.priceCents);
+      break;
+    case 'availability':
+      sorted.sort((a, b) => b.availableStock - a.availableStock);
+      break;
+    case 'sku':
+      sorted.sort((a, b) => a.sku.localeCompare(b.sku));
+      break;
+    default:
+      break;
+  }
+  return sorted;
+}
+
 export function buildCartForSession(
   state: InventoryLedgerState,
   sessionId: string,
   now: number
-): { items: CartLineItem[]; totals: CartTotals; earliestExpiry: number | null } {
+): {
+  items: CartLineItem[];
+  totals: CartTotals;
+  earliestExpiry: number | null;
+  needsPayment: boolean;
+} {
   const sessionRes = state.reservations.filter(
     (r) => r.sessionId === sessionId && r.expiresAt > now && r.qty > 0
   );
@@ -133,6 +314,7 @@ export function buildCartForSession(
 
     items.push({
       productId: product.id,
+      slug: product.slug || slugifyProductName(product.name),
       sku: product.sku,
       name: product.name,
       category: product.category,
@@ -145,10 +327,17 @@ export function buildCartForSession(
     });
   }
 
+  const couponCode = state.sessionCoupons?.[sessionId] ?? null;
+  const totals = calculateTotals(
+    items.map((i) => ({ priceCents: i.priceCents, qty: i.qty })),
+    couponCode
+  );
+
   return {
     items,
-    totals: calculateTotals(items.map((i) => ({ priceCents: i.priceCents, qty: i.qty }))),
+    totals,
     earliestExpiry,
+    needsPayment: items.length > 0 && totals.totalCents > 0,
   };
 }
 
@@ -238,7 +427,6 @@ export function reserveProductForSession(
       });
     }
 
-    // Refresh all other active reservations for this session so the cart shares a unified hold window
     for (const res of state.reservations) {
       if (res.sessionId === sessionId) {
         res.expiresAt = nextExpiry;
@@ -258,6 +446,9 @@ export function reserveProductForSession(
 export function clearSessionCart(state: InventoryLedgerState, sessionId: string): number {
   const before = state.reservations.length;
   state.reservations = state.reservations.filter((r) => r.sessionId !== sessionId);
+  if (state.sessionCoupons && state.sessionCoupons[sessionId]) {
+    delete state.sessionCoupons[sessionId];
+  }
   return before - state.reservations.length;
 }
 
@@ -310,7 +501,6 @@ export function commitOrderAtomically(
     };
   }
 
-  // Atomic verification pass across every line item before any mutation
   const shortages: Array<{ productId: string; name: string; requested: number; available: number }> = [];
   for (const res of sessionRes) {
     const product = state.products[res.productId];
@@ -344,7 +534,8 @@ export function commitOrderAtomically(
     };
   }
 
-  // Atomic deduction pass
+  const appliedCoupon = state.sessionCoupons?.[sessionId] ?? null;
+
   const orderItems: OrderItemSnapshot[] = [];
   for (const res of sessionRes) {
     const product = state.products[res.productId];
@@ -356,25 +547,42 @@ export function commitOrderAtomically(
       qty: res.qty,
       unitPriceCents: product.priceCents,
       lineTotalCents: product.priceCents * res.qty,
+      deliverableLabel: product.deliverableLabel,
+      deliverableUrl: product.deliverableUrl,
     });
   }
 
   clearSessionCart(state, sessionId);
 
   const totals = calculateTotals(
-    orderItems.map((item) => ({ priceCents: item.unitPriceCents, qty: item.qty }))
+    orderItems.map((item) => ({ priceCents: item.unitPriceCents, qty: item.qty })),
+    appliedCoupon
   );
+
+  const orderKey = `wc_yara_${now.toString(36)}_${orderId.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
 
   const order: OrderRecord = {
     orderId,
+    orderKey,
     idempotencyKey,
     sessionId,
     createdAt: now,
-    status: 'confirmed',
+    updatedAt: now,
+    status: 'processing',
+    paymentMethodTitle: `${payment.brand} •••• ${payment.last4} (Tokenized Card)`,
     items: orderItems,
     totals,
     shipping,
     payment,
+    orderNotes: [
+      {
+        id: `note_${now.toString(36)}_init`,
+        author: 'Yara WooCommerce System',
+        note: `Order #${orderId} payment authorized via ${payment.brand} ending ${payment.last4}. Status set to Processing.`,
+        customerVisible: true,
+        createdAt: now,
+      },
+    ],
   };
 
   state.orders.unshift(order);
@@ -384,6 +592,89 @@ export function commitOrderAtomically(
     idempotentReplay: false,
     order,
   };
+}
+
+export function transitionWooOrderStatus(
+  state: InventoryLedgerState,
+  params: {
+    orderId: string;
+    nextStatus?: WooOrderStatus;
+    note?: string;
+    customerVisible?: boolean;
+    authorName: string;
+    deliverableUrl?: string;
+    deliverableLabel?: string;
+    now: number;
+  }
+): { ok: true; order: OrderRecord; stockRestored: boolean } | { ok: false; message: string } {
+  const order = state.orders.find((o) => o.orderId === params.orderId);
+  if (!order) {
+    return { ok: false, message: 'Order not found.' };
+  }
+
+  const prevStatus = normalizeWooOrderStatus(order.status);
+  const nextStatus = params.nextStatus ? normalizeWooOrderStatus(params.nextStatus) : prevStatus;
+
+  const isPrevInactive = prevStatus === 'cancelled' || prevStatus === 'refunded';
+  const isNextInactive = nextStatus === 'cancelled' || nextStatus === 'refunded';
+  let stockRestored = false;
+
+  if (!isPrevInactive && isNextInactive) {
+    // Restore booked sprint slots back into catalog inventory when order is cancelled or refunded
+    for (const item of order.items) {
+      const product = state.products[item.productId];
+      if (product) {
+        product.totalStock = Math.min(99, product.totalStock + item.qty);
+        stockRestored = true;
+      }
+    }
+  } else if (isPrevInactive && !isNextInactive) {
+    for (const item of order.items) {
+      const product = state.products[item.productId];
+      if (product) {
+        product.totalStock = Math.max(0, product.totalStock - item.qty);
+      }
+    }
+  }
+
+  order.status = nextStatus;
+  order.updatedAt = params.now;
+
+  if (params.deliverableUrl && params.deliverableUrl.trim()) {
+    const cleanUrl = params.deliverableUrl.trim();
+    const cleanLabel = params.deliverableLabel?.trim() || 'Project Deliverable Archive';
+    order.items = order.items.map((item, idx) =>
+      idx === 0
+        ? { ...item, deliverableUrl: cleanUrl, deliverableLabel: cleanLabel }
+        : item
+    );
+  }
+
+  const notes = Array.isArray(order.orderNotes) ? [...order.orderNotes] : [];
+  if (params.nextStatus && nextStatus !== prevStatus) {
+    notes.unshift({
+      id: `note_${params.now.toString(36)}_st`,
+      author: params.authorName,
+      note: `Order status changed from ${WOO_ORDER_STATUS_META[prevStatus].label} to ${WOO_ORDER_STATUS_META[nextStatus].label}.${
+        stockRestored ? ' Reserved slots returned to catalog.' : ''
+      }`,
+      customerVisible: true,
+      createdAt: params.now,
+    });
+  }
+
+  if (params.note && params.note.trim()) {
+    notes.unshift({
+      id: `note_${params.now.toString(36)}_msg`,
+      author: params.authorName,
+      note: params.note.trim(),
+      customerVisible: params.customerVisible !== false,
+      createdAt: params.now,
+    });
+  }
+
+  order.orderNotes = notes;
+  return { ok: true, order, stockRestored };
 }
 
 export function restockCatalogToInitial(state: InventoryLedgerState): ProductCatalogEntry[] {

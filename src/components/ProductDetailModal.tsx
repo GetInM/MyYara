@@ -7,6 +7,7 @@ import { ProductMedia } from './ProductMedia';
 interface ProductDetailModalProps {
   product: ProductPublicView | null;
   isBusy: boolean;
+  canMessageAdmin?: boolean;
   onClose: () => void;
   onReserve: (productId: string, desiredTotalQty: number) => Promise<{ ok: boolean; message?: string }>;
   onOpenBag: () => void;
@@ -16,6 +17,7 @@ interface ProductDetailModalProps {
 export function ProductDetailModal({
   product,
   isBusy,
+  canMessageAdmin = true,
   onClose,
   onReserve,
   onOpenBag,
@@ -220,18 +222,20 @@ export function ProductDetailModal({
                 </button>
               )}
 
-              <button
-                type="button"
-                data-testid="modal-message-admin"
-                onClick={() => {
-                  onClose();
-                  onMessageAdmin(product);
-                }}
-                className="w-full min-h-[40px] px-4 py-2 inline-flex items-center justify-center gap-2 text-xs sm:text-sm font-medium text-[#C2410C] bg-orange-50/80 border border-orange-200 hover:bg-orange-100 rounded-lg transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066CC]"
-              >
-                <MessageSquare className="w-4 h-4" aria-hidden="true" />
-                <span>Message admin about this service</span>
-              </button>
+              {canMessageAdmin && (
+                <button
+                  type="button"
+                  data-testid="modal-message-admin"
+                  onClick={() => {
+                    onClose();
+                    onMessageAdmin(product);
+                  }}
+                  className="w-full min-h-[40px] px-4 py-2 inline-flex items-center justify-center gap-2 text-xs sm:text-sm font-medium text-[#C2410C] bg-orange-50/80 border border-orange-200 hover:bg-orange-100 rounded-lg transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066CC]"
+                >
+                  <MessageSquare className="w-4 h-4" aria-hidden="true" />
+                  <span>Message admin about this service</span>
+                </button>
+              )}
 
               <p className="text-xs text-zinc-500 text-center">{product.leadTime} · 10-minute slot lock on add</p>
             </div>

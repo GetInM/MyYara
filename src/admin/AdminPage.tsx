@@ -1,15 +1,21 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  BarChart3,
   Check,
+  CheckCircle2,
+  ClipboardList,
+  ExternalLink,
   KeyRound,
   Lock,
   LogOut,
   Mail,
   MessageSquare,
+  Package,
   Plus,
   RefreshCw,
   ShieldCheck,
+  Users,
 } from 'lucide-react';
 import { NotificationBell } from '../components/NotificationBell';
 import { useRealtimeChat, playSoftNotificationSound } from '../hooks/useRealtimeChat';
@@ -18,7 +24,11 @@ import {
   validateNewServiceInput,
   type PublicUser,
 } from '../lib/auth';
-import { formatCurrency } from '../lib/inventory';
+import {
+  formatCurrency,
+  normalizeWooOrderStatus,
+  WOO_ORDER_STATUS_META,
+} from '../lib/inventory';
 import type {
   AttachedProductCard,
   ConversationRecord,
@@ -27,7 +37,13 @@ import type {
   NotificationRecord,
   QuickReplyTemplate,
 } from '../lib/messaging';
-import type { OrderRecord, ProductCategory, ProductPublicView } from '../lib/types';
+import type {
+  OrderRecord,
+  ProductCategory,
+  ProductPublicView,
+  WooAnalyticsSummary,
+  WooOrderStatus,
+} from '../lib/types';
 import { AdminMessagesInbox } from './AdminMessagesInbox';
 
 interface EmailOutboxLog {
@@ -61,6 +77,87 @@ const SERVICE_CATEGORIES: ProductCategory[] = [
   'Maintenance & Retainers',
 ];
 
+const ORDER_STATUS_OPTIONS: WooOrderStatus[] = [
+  'pending',
+  'processing',
+  'on-hold',
+  'completed',
+  'cancelled',
+  'refunded',
+];
+
+function getOrderStatusColor(status: WooOrderStatus): string {
+  switch (status) {
+    case 'completed':
+      return 'text-emerald-700';
+    case 'processing':
+      return 'text-[#003B8E]';
+    case 'on-hold':
+    case 'pending':
+      return 'text-[#C2410C]';
+    case 'cancelled':
+    case 'refunded':
+      return 'text-red-700';
+  }
+}
+
+function computeFallbackAnalytics(
+  orders: OrderRecord[],
+  services: ProductPublicView[]
+): WooAnalyticsSummary {
+  const categoryCounts: Record<ProductCategory, number> = {
+    'Software & Web Apps': 0,
+    'Browser Extensions & Plugins': 0,
+    'APIs, Cloud & Integrations': 0,
+    'AI Systems & Automations': 0,
+    'UI/UX & Productivity Systems': 0,
+    'Maintenance & Retainers': 0,
+  };
+  let openSlots = 0;
+  for (const svc of services) {
+    openSlots += svc.availableStock;
+    categoryCounts[svc.category] = (categoryCounts[svc.category] ?? 0) + 1;
+  }
+
+  let grossSalesCents = 0;
+  let netSalesCents = 0;
+  let processingOrders = 0;
+  let completedOrders = 0;
+  let onHoldOrders = 0;
+  let cancelledOrRefundedOrders = 0;
+
+  for (const order of orders) {
+    const status = normalizeWooOrderStatus(order.status);
+    grossSalesCents += order.totals.totalCents;
+    if (status === 'cancelled' || status === 'refunded') {
+      cancelledOrRefundedOrders += 1;
+    } else {
+      netSalesCents += order.totals.totalCents;
+    }
+    if (status === 'processing') processingOrders += 1;
+    if (status === 'completed') completedOrders += 1;
+    if (status === 'on-hold' || status === 'pending') onHoldOrders += 1;
+  }
+
+  const activeCount = Math.max(1, orders.length - cancelledOrRefundedOrders);
+  return {
+    grossSalesCents,
+    netSalesCents,
+    totalOrders: orders.length,
+    processingOrders,
+    completedOrders,
+    onHoldOrders,
+    cancelledOrRefundedOrders,
+    averageOrderValueCents:
+      orders.length - cancelledOrRefundedOrders > 0
+        ? Math.round(netSalesCents / activeCount)
+        : 0,
+    openSlots,
+    totalServices: services.length,
+    categoryCounts,
+  };
+}
+
 export function AdminPage({
   authUser,
   authToken,
@@ -90,11 +187,12 @@ export function AdminPage({
   const [authBusy, setAuthBusy] = useState(false);
 
   const [activeTab, setActiveTab] = useState<
-    'messages' | 'services' | 'orders' | 'customers' | 'emails'
-  >('messages');
+    'dashboard' | 'orders' | 'services' | 'messages' | 'customers' | 'emails'
+  >('dashboard');
 
   const [services, setServices] = useState<ProductPublicView[]>([]);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [analytics, setAnalytics] = useState<WooAnalyticsSummary | null>(null);
   const [customers, setCustomers] = useState<PublicUser[]>([]);
   const [conversations, setConversations] = useState<
     Array<{ conversation: ConversationRecord; linkedProducts: AttachedProductCard[] }>
@@ -105,6 +203,22 @@ export function AdminPage({
   const [quickReplies, setQuickReplies] = useState<QuickReplyTemplate[]>([]);
   const [emailOutbox, setEmailOutbox] = useState<EmailOutboxLog[]>([]);
   const [liveMailConfigured, setLiveMailConfigured] = useState(false);
+
+  // Orders WooCommerce Filter & Manage State
+  const [orderStatusFilter, setOrderStatusFilter] = useState<'all' | WooOrderStatus>('all');
+  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const [orderDraft, setOrderDraft] = useState<{
+    status: WooOrderStatus;
+    note: string;
+    deliverableLabel: string;
+    deliverableUrl: string;
+  }>({
+    status: 'processing',
+    note: '',
+    deliverableLabel: '',
+    deliverableUrl: '',
+  });
+  const [orderBusy, setOrderBusy] = useState(false);
 
   // Filters for Messages Inbox
   const [searchQuery, setSearchQuery] = useState('');
@@ -128,6 +242,7 @@ export function AdminPage({
     sku: '',
     edition: 'Listed Offer',
     priceEtb: '25000',
+    regularPriceEtb: '',
     slots: '5',
     leadTime: '7–14 days delivery',
     tagline: '',
@@ -136,7 +251,7 @@ export function AdminPage({
   const [serviceErrors, setServiceErrors] = useState<Record<string, string>>({});
   const [serviceBusy, setServiceBusy] = useState(false);
   const [draftRows, setDraftRows] = useState<
-    Record<string, { priceEtb: string; totalStock: string }>
+    Record<string, { priceEtb: string; regularPriceEtb: string; totalStock: string }>
   >({});
   const [savingRowId, setSavingRowId] = useState<string | null>(null);
 
@@ -193,8 +308,10 @@ export function AdminPage({
       if (!res.ok) return;
       const data = await res.json();
       const svcs: ProductPublicView[] = Array.isArray(data.services) ? data.services : [];
+      const ordList: OrderRecord[] = Array.isArray(data.orders) ? data.orders : [];
       setServices(svcs);
-      setOrders(Array.isArray(data.orders) ? data.orders : []);
+      setOrders(ordList);
+      setAnalytics(data.analytics ?? null);
       setCustomers(Array.isArray(data.customers) ? data.customers : []);
       const convList = Array.isArray(data.conversations) ? data.conversations : [];
       setConversations(convList);
@@ -206,10 +323,17 @@ export function AdminPage({
         setOnlineCustomerIds(data.onlineCustomerIds);
       }
 
-      const drafts: Record<string, { priceEtb: string; totalStock: string }> = {};
+      const drafts: Record<
+        string,
+        { priceEtb: string; regularPriceEtb: string; totalStock: string }
+      > = {};
       for (const s of svcs) {
         drafts[s.id] = {
           priceEtb: String(Math.round(s.priceCents / 100)),
+          regularPriceEtb:
+            typeof s.regularPriceCents === 'number'
+              ? String(Math.round(s.regularPriceCents / 100))
+              : '',
           totalStock: String(s.totalStock),
         };
       }
@@ -345,6 +469,21 @@ export function AdminPage({
       void loadOverview();
     }
   }, [isAdminSignedIn, loadOverview]);
+
+  const selectedOrder = useMemo(
+    () => orders.find((o) => o.orderId === selectedOrderId) ?? orders[0] ?? null,
+    [orders, selectedOrderId]
+  );
+
+  useEffect(() => {
+    if (!selectedOrder) return;
+    setOrderDraft({
+      status: normalizeWooOrderStatus(selectedOrder.status),
+      note: '',
+      deliverableLabel: selectedOrder.items[0]?.deliverableLabel ?? '',
+      deliverableUrl: selectedOrder.items[0]?.deliverableUrl ?? '',
+    });
+  }, [selectedOrder?.orderId]);
 
   const handleClaimAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -574,6 +713,48 @@ export function AdminPage({
     setNotifications((prev) => prev.map((n) => ({ ...n, readAt: n.readAt ?? now })));
   };
 
+  const handleUpdateOrderAdmin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!authToken || !selectedOrder) return;
+    setOrderBusy(true);
+    setBannerNote(null);
+    try {
+      const res = await fetch(`/api/admin/orders/${encodeURIComponent(selectedOrder.orderId)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+          'X-Session-Id': sessionId,
+        },
+        body: JSON.stringify({
+          status: orderDraft.status,
+          note: orderDraft.note.trim() || undefined,
+          deliverableLabel: orderDraft.deliverableLabel.trim() || undefined,
+          deliverableUrl: orderDraft.deliverableUrl.trim() || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.order) {
+        setBannerNote(data.message || 'Unable to update order.');
+        return;
+      }
+      setOrders((prev) =>
+        prev.map((o) => (o.orderId === data.order.orderId ? data.order : o))
+      );
+      if (data.analytics) {
+        setAnalytics(data.analytics);
+      }
+      setOrderDraft((prev) => ({ ...prev, note: '' }));
+      setBannerNote(
+        `Order #${data.order.orderId} updated to ${WOO_ORDER_STATUS_META[normalizeWooOrderStatus(data.order.status)].label}.`
+      );
+      await onCatalogMutated();
+      await loadOverview();
+    } finally {
+      setOrderBusy(false);
+    }
+  };
+
   const handleAddService = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!authToken) return;
@@ -622,6 +803,7 @@ export function AdminPage({
         sku: '',
         edition: 'Listed Offer',
         priceEtb: '25000',
+        regularPriceEtb: '',
         slots: '5',
         leadTime: '7–14 days delivery',
         tagline: '',
@@ -649,6 +831,7 @@ export function AdminPage({
         },
         body: JSON.stringify({
           priceEtb: Number(draft.priceEtb),
+          regularPriceEtb: draft.regularPriceEtb ? Number(draft.regularPriceEtb) : undefined,
           totalStock: Number(draft.totalStock),
         }),
       });
@@ -680,7 +863,7 @@ export function AdminPage({
     }
   };
 
-  // Filtered inbox list
+  // Filtered inbox & orders
   const filteredConversations = conversations.filter(({ conversation: conv }) => {
     if (statusFilter !== 'all' && conv.status !== statusFilter) return false;
     if (unreadOnly && conv.unreadByAdmin === 0) return false;
@@ -697,10 +880,33 @@ export function AdminPage({
     return true;
   });
 
-  const totalOpenSlots = services.reduce((sum, s) => sum + s.availableStock, 0);
-  const totalRevenueCents = orders.reduce((sum, o) => sum + o.totals.totalCents, 0);
+  const filteredOrders = orders.filter((order) => {
+    if (orderStatusFilter === 'all') return true;
+    return normalizeWooOrderStatus(order.status) === orderStatusFilter;
+  });
+
+  const summary = analytics ?? computeFallbackAnalytics(orders, services);
   const needsFirstRunClaim =
     adminStatus !== null && !adminStatus.envConfigured && !adminStatus.adminClaimed;
+
+  const sidebarItems: Array<{
+    key: typeof activeTab;
+    label: string;
+    count?: number | string;
+    icon: typeof BarChart3;
+  }> = [
+    { key: 'dashboard', label: 'Analytics & Home', icon: BarChart3 },
+    { key: 'orders', label: 'Orders', count: orders.length, icon: ClipboardList },
+    { key: 'services', label: 'Products & Pricing', count: services.length, icon: Package },
+    {
+      key: 'messages',
+      label: 'Messages Inbox',
+      count: unreadMessagesCount > 0 ? `${unreadMessagesCount} new` : conversations.length,
+      icon: MessageSquare,
+    },
+    { key: 'customers', label: 'Customers', count: customers.length, icon: Users },
+    { key: 'emails', label: 'Email Outbox', count: emailOutbox.length, icon: Mail },
+  ];
 
   return (
     <section
@@ -709,24 +915,29 @@ export function AdminPage({
     >
       <div className="mb-7 flex flex-wrap items-center justify-between gap-4">
         <div className="space-y-1.5">
-          <button
-            type="button"
-            onClick={onBackToServices}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#003B8E] hover:text-[#002B6B] hover:underline underline-offset-4 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066CC] rounded-sm"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Back to Services</span>
-          </button>
+          {!authUser?.isGuest && (
+            <button
+              type="button"
+              onClick={onBackToServices}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#003B8E] hover:text-[#002B6B] hover:underline underline-offset-4 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066CC] rounded-sm"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>View Storefront</span>
+            </button>
+          )}
           <h1 className="text-3xl sm:text-4xl font-bold text-[#002B6B] tracking-tight text-balance">
-            Yara Admin Workspace
+            Yara WooCommerce Admin
           </h1>
           <p className="text-sm text-slate-600 max-w-2xl">
-            Respond to customer conversations in real time, share product offers or deliverable links, and manage ETB service listings.
+            Manage store analytics, fulfill orders with deliverables, adjust ETB pricing and sprint capacity, and reply in customer threads.
           </p>
         </div>
 
         {isAdminSignedIn && (
           <div className="flex flex-wrap items-center gap-2.5">
+            {overviewLoading && (
+              <span className="text-xs text-slate-500 font-medium">Syncing...</span>
+            )}
             <NotificationBell
               notifications={notifications}
               onSelectConversation={handleSelectConversation}
@@ -753,7 +964,34 @@ export function AdminPage({
         )}
       </div>
 
-      {!isAdminSignedIn ? (
+      {authUser?.role === 'customer' ? (
+        <div
+          data-testid="customer-admin-blocked"
+          className="max-w-xl mx-auto bg-white border border-slate-200 rounded-2xl p-6 sm:p-10 space-y-5"
+        >
+          <div className="flex items-start gap-3 pb-4 border-b border-slate-100">
+            <div className="w-10 h-10 rounded-xl bg-red-50 border border-red-200 flex items-center justify-center text-red-700 shrink-0">
+              <Lock className="w-5 h-5" aria-hidden="true" />
+            </div>
+            <div className="space-y-1">
+              <h2 className="text-xl font-bold text-[#002B6B]">Access Restricted</h2>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                You are signed in with a {authUser.isGuest ? 'guest' : 'customer'} session ({authUser.email}). Admin controls and setup tools are not available to {authUser.isGuest ? 'guests' : 'customers'}.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={onBackToServices}
+              className="min-h-[42px] px-5 py-2 text-xs sm:text-sm font-medium text-white bg-[#003B8E] hover:bg-[#002B6B] rounded-lg transition-colors cursor-pointer"
+            >
+              {authUser.isGuest ? 'Back to Guest Messaging' : 'Return to Shop'}
+            </button>
+          </div>
+        </div>
+      ) : !isAdminSignedIn ? (
         <div className="max-w-xl mx-auto bg-white border border-slate-200 rounded-2xl p-6 sm:p-10 space-y-6">
           <div className="flex items-start gap-3 pb-4 border-b border-slate-100">
             <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-100 flex items-center justify-center text-[#003B8E] shrink-0">
@@ -899,10 +1137,16 @@ export function AdminPage({
           </p>
         </div>
       ) : (
-        <div className="space-y-7">
+        <div className="space-y-6">
           {bannerNote && (
-            <div className="flex items-center justify-between gap-4 bg-blue-50 border border-blue-200 text-[#002B6B] text-sm px-4 py-3 rounded-xl">
-              <span>{bannerNote}</span>
+            <div
+              role="status"
+              className="flex items-center justify-between gap-4 bg-blue-50 border border-blue-200 text-[#002B6B] text-sm px-4 py-3 rounded-xl"
+            >
+              <span className="inline-flex items-center gap-2 font-medium">
+                <CheckCircle2 className="w-4 h-4 text-[#003B8E]" aria-hidden="true" />
+                {bannerNote}
+              </span>
               <button
                 type="button"
                 onClick={() => setBannerNote(null)}
@@ -913,475 +1157,808 @@ export function AdminPage({
             </div>
           )}
 
-          {/* Metrics Row */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1">
-              <p className="text-xs text-slate-500">Unread Customer Messages</p>
-              <p className="font-mono tabular-nums text-2xl font-bold text-[#C2410C]">
-                {unreadMessagesCount}
-              </p>
-            </div>
-            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1">
-              <p className="text-xs text-slate-500">Active Conversations</p>
-              <p className="font-mono tabular-nums text-2xl font-bold text-[#002B6B]">
-                {conversations.length}
-              </p>
-            </div>
-            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1">
-              <p className="text-xs text-slate-500">Open Sprint Slots ({services.length} services)</p>
-              <p className="font-mono tabular-nums text-2xl font-bold text-[#003B8E]">
-                {totalOpenSlots}
-              </p>
-            </div>
-            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1">
-              <p className="text-xs text-slate-500">Bookings ({orders.length})</p>
-              <p className="font-mono tabular-nums text-2xl font-bold text-slate-950">
-                {formatCurrency(totalRevenueCents)}
-              </p>
-            </div>
-          </div>
-
-          {/* Admin Section Tabs */}
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="inline-flex flex-wrap items-center gap-1.5 p-1 bg-slate-200/70 rounded-xl">
-              {(
-                [
-                  [
-                    'messages',
-                    `Messages (${conversations.length})${
-                      unreadMessagesCount > 0 ? ` · ${unreadMessagesCount} unread` : ''
-                    }`,
-                  ],
-                  ['services', `Services & Add Listing (${services.length})`],
-                  ['orders', `Bookings (${orders.length})`],
-                  ['customers', `Customers (${customers.length})`],
-                  ['emails', `Email Outbox (${emailOutbox.length})`],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  data-testid={`admin-tab-${key}`}
-                  onClick={() => setActiveTab(key)}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
-                    activeTab === key
-                      ? 'bg-[#003B8E] text-white shadow-sm'
-                      : 'text-slate-600 hover:text-[#003B8E]'
-                  }`}
-                >
-                  {key === 'messages' && <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />}
-                  {key === 'emails' && <Mail className="w-3.5 h-3.5" aria-hidden="true" />}
-                  <span>{label}</span>
-                </button>
-              ))}
-            </div>
-            {overviewLoading && <span className="text-xs text-slate-500">Syncing...</span>}
-          </div>
-
-          {activeTab === 'messages' && (
-            <AdminMessagesInbox
-              conversations={filteredConversations}
-              activeThread={activeThread}
-              activeConversationId={activeConversationId}
-              services={services}
-              quickReplies={quickReplies}
-              onlineCustomerIds={onlineCustomerIds}
-              connectionState={connectionState}
-              typingUser={
-                activeConversationId ? typingUsers[activeConversationId] ?? null : null
-              }
-              authToken={authToken!}
-              searchQuery={searchQuery}
-              statusFilter={statusFilter}
-              unreadOnly={unreadOnly}
-              productFilter={productFilter}
-              soundEnabled={soundEnabled}
-              browserAlertsEnabled={browserAlertsEnabled}
-              onSearchChange={setSearchQuery}
-              onStatusFilterChange={setStatusFilter}
-              onUnreadOnlyChange={setUnreadOnly}
-              onProductFilterChange={setProductFilter}
-              onToggleSound={() => setSoundEnabled((v) => !v)}
-              onEnableBrowserAlerts={handleEnableBrowserAlerts}
-              onSelectConversation={handleSelectConversation}
-              onSendAdminMessage={handleSendAdminMessage}
-              onUpdateStatus={handleUpdateConversationStatus}
-              onAddInternalNote={handleAddInternalNote}
-              onAddQuickReply={handleAddQuickReply}
-              onDeleteQuickReply={handleDeleteQuickReply}
-              onTypingChange={emitTyping}
-            />
-          )}
-
-          {activeTab === 'services' && (
-            <div className="space-y-7">
-              <div className="bg-white border border-slate-200 rounded-2xl overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="bg-[#f8f9fa] border-b border-slate-200 text-xs font-medium text-slate-500">
-                      <th className="py-3 px-4">SKU</th>
-                      <th className="py-3 px-4">Service &amp; Category</th>
-                      <th className="py-3 px-4">Price (ETB)</th>
-                      <th className="py-3 px-4">Total Slots</th>
-                      <th className="py-3 px-4 text-right">Open</th>
-                      <th className="py-3 px-4 text-right">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 text-sm">
-                    {services.map((svc) => {
-                      const draft = draftRows[svc.id] ?? {
-                        priceEtb: String(Math.round(svc.priceCents / 100)),
-                        totalStock: String(svc.totalStock),
-                      };
-                      return (
-                        <tr key={svc.id} className="hover:bg-slate-50/70">
-                          <td className="py-3 px-4 font-mono text-xs text-slate-500 whitespace-nowrap">
-                            {svc.sku}
-                          </td>
-                          <td className="py-3 px-4">
-                            <p className="font-semibold text-slate-950">{svc.name}</p>
-                            <p className="text-xs text-slate-500">{svc.category}</p>
-                          </td>
-                          <td className="py-3 px-4">
-                            <input
-                              type="number"
-                              aria-label={`Price in ETB for ${svc.name}`}
-                              value={draft.priceEtb}
-                              onChange={(e) =>
-                                setDraftRows((prev) => ({
-                                  ...prev,
-                                  [svc.id]: { ...draft, priceEtb: e.target.value },
-                                }))
-                              }
-                              className="w-28 min-h-[36px] px-2.5 py-1 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md"
-                            />
-                          </td>
-                          <td className="py-3 px-4">
-                            <input
-                              type="number"
-                              min={0}
-                              max={99}
-                              aria-label={`Slots for ${svc.name}`}
-                              value={draft.totalStock}
-                              onChange={(e) =>
-                                setDraftRows((prev) => ({
-                                  ...prev,
-                                  [svc.id]: { ...draft, totalStock: e.target.value },
-                                }))
-                              }
-                              className="w-20 min-h-[36px] px-2.5 py-1 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md"
-                            />
-                          </td>
-                          <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-[#003B8E]">
-                            {svc.availableStock}
-                          </td>
-                          <td className="py-3 px-4 text-right">
-                            <button
-                              type="button"
-                              disabled={savingRowId === svc.id}
-                              onClick={() => handleSaveRow(svc.id)}
-                              className="inline-flex items-center gap-1 min-h-[34px] px-3 py-1 text-xs font-medium text-white bg-[#003B8E] hover:bg-[#002B6B] rounded-md cursor-pointer disabled:opacity-50"
-                            >
-                              <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                              <span>{savingRowId === svc.id ? 'Saving...' : 'Update'}</span>
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-
-              <form
-                onSubmit={handleAddService}
-                noValidate
-                className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-5"
-              >
-                <div className="space-y-1 pb-2 border-b border-slate-100">
-                  <h2 className="text-lg font-bold text-[#002B6B]">
-                    Publish New Service or Listed Product
-                  </h2>
-                  <p className="text-xs text-slate-600">
-                    New listings go live immediately in the storefront catalog and capacity ledger.
+          {/* Classic WP-Admin / WooCommerce 2-Column Workspace */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 items-start">
+            {/* Left WP-Admin Rail */}
+            <aside aria-label="WooCommerce Admin navigation" className="lg:col-span-3 space-y-4">
+              <div className="bg-[#002B6B] text-white rounded-2xl p-4 space-y-3">
+                <div className="px-2 pb-3 border-b border-white/15">
+                  <p className="text-[11px] uppercase tracking-wider text-blue-200 font-semibold">
+                    Store Manager
                   </p>
+                  <p className="text-sm font-bold truncate">{authUser?.fullName}</p>
+                  <p className="text-[11px] text-blue-100/80 truncate">{authUser?.email}</p>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <div className="space-y-1.5">
-                    <label htmlFor="admin-svc-name" className="block text-xs font-medium text-slate-700">
-                      Service / Product Title
-                    </label>
-                    <input
-                      id="admin-svc-name"
-                      type="text"
-                      value={newService.name}
-                      onChange={(e) => setNewService({ ...newService, name: e.target.value })}
-                      placeholder="Telebirr POS Extension"
-                      className="w-full min-h-[40px] px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
-                    />
-                    {serviceErrors.name && (
-                      <p className="text-xs text-red-700">{serviceErrors.name}</p>
-                    )}
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <label htmlFor="admin-svc-cat" className="block text-xs font-medium text-slate-700">
-                      Category
-                    </label>
-                    <select
-                      id="admin-svc-cat"
-                      value={newService.category}
-                      onChange={(e) =>
-                        setNewService({ ...newService, category: e.target.value as ProductCategory })
-                      }
-                      className="w-full min-h-[40px] px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
-                    >
-                      {SERVICE_CATEGORIES.map((cat) => (
-                        <option key={cat} value={cat}>
-                          {cat}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <label htmlFor="admin-svc-sku" className="block text-xs font-medium text-slate-700">
-                      SKU Code
-                    </label>
-                    <input
-                      id="admin-svc-sku"
-                      type="text"
-                      value={newService.sku}
-                      onChange={(e) =>
-                        setNewService({ ...newService, sku: e.target.value.toUpperCase() })
-                      }
-                      placeholder="YRA-EXT-09"
-                      className="w-full min-h-[40px] px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg"
-                    />
-                    {serviceErrors.sku && (
-                      <p className="text-xs text-red-700">{serviceErrors.sku}</p>
-                    )}
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <div className="space-y-1.5">
-                    <label htmlFor="admin-svc-price" className="block text-xs font-medium text-slate-700">
-                      Price (ETB)
-                    </label>
-                    <input
-                      id="admin-svc-price"
-                      type="number"
-                      value={newService.priceEtb}
-                      onChange={(e) => setNewService({ ...newService, priceEtb: e.target.value })}
-                      className="w-full min-h-[40px] px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
-                    />
-                    {serviceErrors.priceEtb && (
-                      <p className="text-xs text-red-700">{serviceErrors.priceEtb}</p>
-                    )}
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <label htmlFor="admin-svc-slots" className="block text-xs font-medium text-slate-700">
-                      Sprint Slots
-                    </label>
-                    <input
-                      id="admin-svc-slots"
-                      type="number"
-                      min={1}
-                      max={99}
-                      value={newService.slots}
-                      onChange={(e) => setNewService({ ...newService, slots: e.target.value })}
-                      className="w-full min-h-[40px] px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
-                    />
-                    {serviceErrors.slots && (
-                      <p className="text-xs text-red-700">{serviceErrors.slots}</p>
-                    )}
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <label htmlFor="admin-svc-lead" className="block text-xs font-medium text-slate-700">
-                      Turnaround / Delivery
-                    </label>
-                    <input
-                      id="admin-svc-lead"
-                      type="text"
-                      value={newService.leadTime}
-                      onChange={(e) => setNewService({ ...newService, leadTime: e.target.value })}
-                      className="w-full min-h-[40px] px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
-                    />
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label htmlFor="admin-svc-tagline" className="block text-xs font-medium text-slate-700">
-                    Short Summary (Tagline)
-                  </label>
-                  <input
-                    id="admin-svc-tagline"
-                    type="text"
-                    value={newService.tagline}
-                    onChange={(e) => setNewService({ ...newService, tagline: e.target.value })}
-                    placeholder="Concise one-line summary shown on the service card"
-                    className="w-full min-h-[40px] px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
-                  />
-                  {serviceErrors.tagline && (
-                    <p className="text-xs text-red-700">{serviceErrors.tagline}</p>
-                  )}
-                </div>
-
-                <div className="space-y-1.5">
-                  <label htmlFor="admin-svc-desc" className="block text-xs font-medium text-slate-700">
-                    Detailed Description
-                  </label>
-                  <textarea
-                    id="admin-svc-desc"
-                    rows={3}
-                    value={newService.description}
-                    onChange={(e) => setNewService({ ...newService, description: e.target.value })}
-                    placeholder="Full scope, tech stack, and deliverables..."
-                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
-                  />
-                  {serviceErrors.description && (
-                    <p className="text-xs text-red-700">{serviceErrors.description}</p>
-                  )}
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={serviceBusy}
-                  className="inline-flex items-center gap-2 min-h-[42px] px-5 py-2 text-sm font-medium text-white bg-[#003B8E] hover:bg-[#002B6B] rounded-lg transition-colors cursor-pointer disabled:opacity-60"
-                >
-                  <Plus className="w-4 h-4 text-orange-300" aria-hidden="true" />
-                  <span>{serviceBusy ? 'Publishing...' : 'Add Service Listing'}</span>
-                </button>
-              </form>
-            </div>
-          )}
-
-          {activeTab === 'orders' && (
-            <div className="bg-white border border-slate-200 rounded-2xl overflow-x-auto">
-              {orders.length === 0 ? (
-                <p className="p-8 text-sm text-slate-600 text-center">
-                  No confirmed bookings recorded yet.
-                </p>
-              ) : (
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="bg-[#f8f9fa] border-b border-slate-200 text-xs font-medium text-slate-500">
-                      <th className="py-3 px-4">Booking</th>
-                      <th className="py-3 px-4">Client</th>
-                      <th className="py-3 px-4">Booked Services</th>
-                      <th className="py-3 px-4 text-right">Total (ETB)</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 text-sm">
-                    {orders.map((order) => (
-                      <tr key={order.orderId}>
-                        <td className="py-3 px-4 font-mono text-xs text-slate-600">
-                          #{order.orderId}
-                        </td>
-                        <td className="py-3 px-4">
-                          <p className="font-medium text-slate-950">{order.shipping.fullName}</p>
-                          <p className="text-xs text-slate-500">{order.shipping.email}</p>
-                        </td>
-                        <td className="py-3 px-4 text-slate-700">
-                          {order.items.map((i) => `${i.qty}× ${i.name}`).join(', ')}
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-[#002B6B]">
-                          {formatCurrency(order.totals.totalCents)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-          )}
-
-          {activeTab === 'customers' && (
-            <div className="bg-white border border-slate-200 rounded-2xl overflow-x-auto">
-              {customers.length === 0 ? (
-                <p className="p-8 text-sm text-slate-600 text-center">
-                  No customers or guest chats have signed in yet.
-                </p>
-              ) : (
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="bg-[#f8f9fa] border-b border-slate-200 text-xs font-medium text-slate-500">
-                      <th className="py-3 px-4">Customer</th>
-                      <th className="py-3 px-4">Email &amp; Status</th>
-                      <th className="py-3 px-4">Phone</th>
-                      <th className="py-3 px-4">Company</th>
-                      <th className="py-3 px-4 text-right">Joined</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 text-sm">
-                    {customers.map((c) => (
-                      <tr key={c.id}>
-                        <td className="py-3 px-4 font-semibold text-slate-950">
-                          {c.fullName}
-                          <span className="block text-xs font-normal text-slate-500">
-                            {c.isGuest ? 'Guest Chat' : 'Registered'}
+                <nav className="space-y-1">
+                  {sidebarItems.map((item) => {
+                    const Icon = item.icon;
+                    const active = activeTab === item.key;
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        data-testid={`admin-tab-${item.key}`}
+                        onClick={() => setActiveTab(item.key)}
+                        className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 text-sm font-medium rounded-xl transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-white text-[#002B6B]'
+                            : 'text-blue-100 hover:bg-white/10 hover:text-white'
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-2.5 min-w-0">
+                          <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                          <span className="truncate">{item.label}</span>
+                        </span>
+                        {item.count !== undefined && (
+                          <span
+                            className={`font-mono tabular-nums text-[11px] font-semibold shrink-0 ${
+                              active
+                                ? 'text-[#C2410C]'
+                                : item.key === 'messages' && unreadMessagesCount > 0
+                                ? 'text-orange-300'
+                                : 'text-blue-200'
+                            }`}
+                          >
+                            {item.count}
                           </span>
-                        </td>
-                        <td className="py-3 px-4 text-slate-700">
-                          <p>{c.email}</p>
-                          <p className="text-xs text-slate-500">
-                            {c.emailVerified ? 'Verified' : 'Unverified'}
-                          </p>
-                        </td>
-                        <td className="py-3 px-4 font-mono text-xs text-slate-600">
-                          {c.phone || '—'}
-                        </td>
-                        <td className="py-3 px-4 text-slate-600">{c.company || '—'}</td>
-                        <td className="py-3 px-4 text-right text-xs text-slate-500 tabular-nums">
-                          {new Date(c.createdAt).toLocaleDateString()}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-          )}
-
-          {activeTab === 'emails' && (
-            <div className="space-y-4">
-              <div className="bg-blue-50 border border-blue-200 rounded-xl px-4 py-3 text-xs text-[#002B6B]">
-                {liveMailConfigured
-                  ? 'Live outbound emails are active via RESEND_API_KEY.'
-                  : 'Local Email Outbox active (configure RESEND_API_KEY in Secrets for live SMTP/API delivery). Verification, magic-link, reset, and throttled offline notifications are recorded below.'}
+                        )}
+                      </button>
+                    );
+                  })}
+                </nav>
               </div>
+            </aside>
 
-              {emailOutbox.length === 0 ? (
-                <div className="bg-white border border-slate-200 rounded-2xl p-8 text-sm text-slate-600 text-center">
-                  No email notifications logged yet.
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  {emailOutbox.map((eml) => (
-                    <article
-                      key={eml.id}
-                      className="bg-white border border-slate-200 rounded-xl p-4 space-y-1.5"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <span className="font-mono text-slate-500">
-                          {eml.kind} · {eml.to} · {eml.deliveryStatus}
-                        </span>
-                        <span className="text-slate-400 tabular-nums">
-                          {new Date(eml.createdAt).toLocaleString()}
-                        </span>
+            {/* Main WooCommerce Admin Panel */}
+            <div className="lg:col-span-9 min-w-0 space-y-6">
+              {activeTab === 'dashboard' && (
+                <div data-testid="admin-dashboard-view" className="space-y-6">
+                  {/* WooCommerce Overview KPI Grid */}
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                    <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1">
+                      <p className="text-xs text-slate-500">Net Sales (ETB)</p>
+                      <p className="font-mono tabular-nums text-xl sm:text-2xl font-bold text-[#002B6B]">
+                        {formatCurrency(summary.netSalesCents)}
+                      </p>
+                      <p className="text-[11px] text-slate-500 tabular-nums">
+                        Gross {formatCurrency(summary.grossSalesCents)}
+                      </p>
+                    </div>
+                    <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1">
+                      <p className="text-xs text-slate-500">Orders Breakdown</p>
+                      <p className="font-mono tabular-nums text-xl sm:text-2xl font-bold text-slate-950">
+                        {summary.totalOrders}
+                      </p>
+                      <p className="text-[11px] text-slate-500 tabular-nums">
+                        {summary.processingOrders} processing · {summary.completedOrders} completed
+                      </p>
+                    </div>
+                    <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1">
+                      <p className="text-xs text-slate-500">Open Sprint Slots</p>
+                      <p className="font-mono tabular-nums text-xl sm:text-2xl font-bold text-[#003B8E]">
+                        {summary.openSlots}
+                      </p>
+                      <p className="text-[11px] text-slate-500 tabular-nums">
+                        Across {summary.totalServices} services
+                      </p>
+                    </div>
+                    <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-1">
+                      <p className="text-xs text-slate-500">Unread Customer Messages</p>
+                      <p className="font-mono tabular-nums text-xl sm:text-2xl font-bold text-[#C2410C]">
+                        {unreadMessagesCount}
+                      </p>
+                      <p className="text-[11px] text-slate-500 tabular-nums">
+                        {conversations.length} active threads
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Store Order Pipeline + Category Split */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
+                      <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                        <h2 className="text-base font-bold text-[#002B6B]">
+                          Recent WooCommerce Orders
+                        </h2>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('orders')}
+                          className="text-xs font-semibold text-[#003B8E] hover:underline cursor-pointer"
+                        >
+                          Manage all →
+                        </button>
                       </div>
-                      <p className="text-sm font-bold text-[#002B6B]">{eml.subject}</p>
-                      <p className="text-xs text-slate-700 whitespace-pre-line">{eml.text}</p>
-                    </article>
-                  ))}
+                      {orders.length === 0 ? (
+                        <p className="text-sm text-slate-600">No orders placed yet.</p>
+                      ) : (
+                        <div className="divide-y divide-slate-100">
+                          {orders.slice(0, 5).map((ord) => {
+                            const status = normalizeWooOrderStatus(ord.status);
+                            const meta = WOO_ORDER_STATUS_META[status];
+                            return (
+                              <div
+                                key={ord.orderId}
+                                className="py-3 flex items-center justify-between gap-3 text-xs"
+                              >
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-slate-950 truncate">
+                                    #{ord.orderId} · {ord.shipping.fullName}
+                                  </p>
+                                  <p className={`text-[11px] font-medium ${getOrderStatusColor(status)}`}>
+                                    {meta.label}
+                                  </p>
+                                </div>
+                                <span className="font-mono tabular-nums font-semibold text-[#002B6B] shrink-0">
+                                  {formatCurrency(ord.totals.totalCents)}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
+                      <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                        <h2 className="text-base font-bold text-[#002B6B]">
+                          Catalog by Engineering Discipline
+                        </h2>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('services')}
+                          className="text-xs font-semibold text-[#003B8E] hover:underline cursor-pointer"
+                        >
+                          Edit products →
+                        </button>
+                      </div>
+                      <dl className="space-y-2.5 text-xs">
+                        {SERVICE_CATEGORIES.map((cat) => (
+                          <div key={cat} className="flex items-center justify-between gap-3">
+                            <dt className="text-slate-700 truncate">{cat}</dt>
+                            <dd className="font-mono tabular-nums font-semibold text-[#002B6B] shrink-0">
+                              {summary.categoryCounts[cat] ?? 0} services
+                            </dd>
+                          </div>
+                        ))}
+                      </dl>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {activeTab === 'orders' && (
+                <div data-testid="admin-orders-view" className="space-y-5">
+                  <div className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="text-lg font-bold text-[#002B6B]">Orders Management</h2>
+                      <p className="text-xs text-slate-600">
+                        Filter orders by WooCommerce status, post customer notes, or attach downloadable deliverables.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(['all', ...ORDER_STATUS_OPTIONS] as const).map((statusKey) => {
+                        const active = orderStatusFilter === statusKey;
+                        const label =
+                          statusKey === 'all'
+                            ? `All (${orders.length})`
+                            : WOO_ORDER_STATUS_META[statusKey].label;
+                        return (
+                          <button
+                            key={statusKey}
+                            type="button"
+                            onClick={() => setOrderStatusFilter(statusKey)}
+                            className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-[#003B8E] text-white border-[#003B8E]'
+                                : 'bg-white text-slate-700 border-slate-200 hover:border-[#003B8E]'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {filteredOrders.length === 0 ? (
+                    <div className="bg-white border border-slate-200 rounded-2xl p-10 text-center text-sm text-slate-600">
+                      No orders match this status filter.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+                      {/* Orders Table */}
+                      <div className="xl:col-span-7 bg-white border border-slate-200 rounded-2xl overflow-x-auto">
+                        <table className="w-full text-left border-collapse">
+                          <thead>
+                            <tr className="bg-[#f8f9fa] border-b border-slate-200 text-xs font-medium text-slate-500">
+                              <th className="py-3 px-4">Order</th>
+                              <th className="py-3 px-4">Date</th>
+                              <th className="py-3 px-4">Status</th>
+                              <th className="py-3 px-4 text-right">Total</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 text-sm">
+                            {filteredOrders.map((order) => {
+                              const status = normalizeWooOrderStatus(order.status);
+                              const meta = WOO_ORDER_STATUS_META[status];
+                              const selected = selectedOrder?.orderId === order.orderId;
+                              return (
+                                <tr
+                                  key={order.orderId}
+                                  data-testid={`admin-order-row-${order.orderId}`}
+                                  onClick={() => setSelectedOrderId(order.orderId)}
+                                  className={`cursor-pointer transition-colors ${
+                                    selected ? 'bg-blue-50/70' : 'hover:bg-slate-50/80'
+                                  }`}
+                                >
+                                  <td className="py-3 px-4">
+                                    <p className="font-mono text-xs font-semibold text-[#003B8E]">
+                                      #{order.orderId}
+                                    </p>
+                                    <p className="text-xs font-medium text-slate-900">
+                                      {order.shipping.fullName}
+                                    </p>
+                                    <p className="text-[11px] text-slate-500">
+                                      {order.items.map((i) => `${i.qty}× ${i.name}`).join(', ')}
+                                    </p>
+                                  </td>
+                                  <td className="py-3 px-4 text-xs text-slate-500 tabular-nums whitespace-nowrap">
+                                    {new Date(order.createdAt).toLocaleDateString()}
+                                  </td>
+                                  <td className="py-3 px-4">
+                                    <span className={`text-xs font-semibold ${getOrderStatusColor(status)}`}>
+                                      {meta.label}
+                                    </span>
+                                  </td>
+                                  <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-[#002B6B] whitespace-nowrap">
+                                    {formatCurrency(order.totals.totalCents)}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      {/* Order Actions Panel */}
+                      {selectedOrder && (
+                        <form
+                          onSubmit={handleUpdateOrderAdmin}
+                          className="xl:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 space-y-4"
+                        >
+                          <div className="pb-3 border-b border-slate-100 flex items-baseline justify-between gap-2">
+                            <div>
+                              <h3 className="text-base font-bold text-[#002B6B]">
+                                Edit Order #{selectedOrder.orderId}
+                              </h3>
+                              <p className="text-xs text-slate-500">
+                                {selectedOrder.shipping.fullName} · {selectedOrder.shipping.email}
+                              </p>
+                            </div>
+                            <span className="font-mono text-xs font-semibold text-slate-600">
+                              {formatCurrency(selectedOrder.totals.totalCents)}
+                            </span>
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <label
+                              htmlFor="admin-order-status"
+                              className="block text-xs font-medium text-slate-700"
+                            >
+                              Order Status
+                            </label>
+                            <select
+                              id="admin-order-status"
+                              value={orderDraft.status}
+                              onChange={(e) =>
+                                setOrderDraft({
+                                  ...orderDraft,
+                                  status: e.target.value as WooOrderStatus,
+                                })
+                              }
+                              className="w-full min-h-[40px] px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
+                            >
+                              {ORDER_STATUS_OPTIONS.map((opt) => (
+                                <option key={opt} value={opt}>
+                                  {WOO_ORDER_STATUS_META[opt].label} —{' '}
+                                  {WOO_ORDER_STATUS_META[opt].description}
+                                </option>
+                              ))}
+                            </select>
+                            <p className="text-[11px] text-slate-500">
+                              Setting to Cancelled or Refunded automatically returns sprint slots to open catalog capacity.
+                            </p>
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <label
+                              htmlFor="admin-order-deliv-label"
+                              className="block text-xs font-medium text-slate-700"
+                            >
+                              Deliverable Label (Customer Downloads tab)
+                            </label>
+                            <input
+                              id="admin-order-deliv-label"
+                              type="text"
+                              value={orderDraft.deliverableLabel}
+                              onChange={(e) =>
+                                setOrderDraft({ ...orderDraft, deliverableLabel: e.target.value })
+                              }
+                              placeholder="Source Code Repository & Setup Guide"
+                              className="w-full min-h-[40px] px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                            />
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <label
+                              htmlFor="admin-order-deliv-url"
+                              className="block text-xs font-medium text-slate-700"
+                            >
+                              Deliverable Download URL
+                            </label>
+                            <input
+                              id="admin-order-deliv-url"
+                              type="url"
+                              value={orderDraft.deliverableUrl}
+                              onChange={(e) =>
+                                setOrderDraft({ ...orderDraft, deliverableUrl: e.target.value })
+                              }
+                              placeholder="https://releases.yaratech.et/packages/project.zip"
+                              className="w-full min-h-[40px] px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                            />
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <label
+                              htmlFor="admin-order-note"
+                              className="block text-xs font-medium text-slate-700"
+                            >
+                              Customer Order Note (optional)
+                            </label>
+                            <textarea
+                              id="admin-order-note"
+                              rows={2}
+                              value={orderDraft.note}
+                              onChange={(e) =>
+                                setOrderDraft({ ...orderDraft, note: e.target.value })
+                              }
+                              placeholder="Sprint kickoff scheduled or deliverable bundle attached..."
+                              className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                            />
+                          </div>
+
+                          <button
+                            type="submit"
+                            disabled={orderBusy}
+                            data-testid="admin-save-order-btn"
+                            className="w-full min-h-[42px] px-4 py-2 text-sm font-medium text-white bg-[#003B8E] hover:bg-[#002B6B] rounded-lg transition-colors cursor-pointer disabled:opacity-60"
+                          >
+                            {orderBusy ? 'Updating Order...' : 'Save Order Update'}
+                          </button>
+
+                          {selectedOrder.orderNotes && selectedOrder.orderNotes.length > 0 && (
+                            <div className="pt-3 border-t border-slate-100 space-y-2">
+                              <p className="text-xs font-semibold text-slate-700">Order Notes History</p>
+                              <ul className="space-y-1.5 max-h-40 overflow-y-auto">
+                                {selectedOrder.orderNotes.map((n) => (
+                                  <li
+                                    key={n.id}
+                                    className="text-xs bg-slate-50 border border-slate-200 rounded-lg px-3 py-2"
+                                  >
+                                    <p className="text-slate-800">{n.note}</p>
+                                    <p className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
+                                      {n.author} · {new Date(n.createdAt).toLocaleString()}
+                                    </p>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+
+                          {selectedOrder.items[0]?.deliverableUrl && (
+                            <p className="text-xs text-[#003B8E] inline-flex items-center gap-1">
+                              <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>
+                                Deliverable active:{' '}
+                                {selectedOrder.items[0].deliverableLabel ||
+                                  selectedOrder.items[0].deliverableUrl}
+                              </span>
+                            </p>
+                          )}
+                        </form>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {activeTab === 'messages' && (
+                <AdminMessagesInbox
+                  conversations={filteredConversations}
+                  activeThread={activeThread}
+                  activeConversationId={activeConversationId}
+                  services={services}
+                  quickReplies={quickReplies}
+                  onlineCustomerIds={onlineCustomerIds}
+                  connectionState={connectionState}
+                  typingUser={
+                    activeConversationId ? typingUsers[activeConversationId] ?? null : null
+                  }
+                  authToken={authToken!}
+                  searchQuery={searchQuery}
+                  statusFilter={statusFilter}
+                  unreadOnly={unreadOnly}
+                  productFilter={productFilter}
+                  soundEnabled={soundEnabled}
+                  browserAlertsEnabled={browserAlertsEnabled}
+                  onSearchChange={setSearchQuery}
+                  onStatusFilterChange={setStatusFilter}
+                  onUnreadOnlyChange={setUnreadOnly}
+                  onProductFilterChange={setProductFilter}
+                  onToggleSound={() => setSoundEnabled((v) => !v)}
+                  onEnableBrowserAlerts={handleEnableBrowserAlerts}
+                  onSelectConversation={handleSelectConversation}
+                  onSendAdminMessage={handleSendAdminMessage}
+                  onUpdateStatus={handleUpdateConversationStatus}
+                  onAddInternalNote={handleAddInternalNote}
+                  onAddQuickReply={handleAddQuickReply}
+                  onDeleteQuickReply={handleDeleteQuickReply}
+                  onTypingChange={emitTyping}
+                />
+              )}
+
+              {activeTab === 'services' && (
+                <div data-testid="admin-services-view" className="space-y-7">
+                  <div className="bg-white border border-slate-200 rounded-2xl overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="bg-[#f8f9fa] border-b border-slate-200 text-xs font-medium text-slate-500">
+                          <th className="py-3 px-4">SKU</th>
+                          <th className="py-3 px-4">Product &amp; Category</th>
+                          <th className="py-3 px-4">Sale Price (ETB)</th>
+                          <th className="py-3 px-4">Regular (ETB)</th>
+                          <th className="py-3 px-4">Slots</th>
+                          <th className="py-3 px-4 text-right">Open</th>
+                          <th className="py-3 px-4 text-right">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 text-sm">
+                        {services.map((svc) => {
+                          const draft = draftRows[svc.id] ?? {
+                            priceEtb: String(Math.round(svc.priceCents / 100)),
+                            regularPriceEtb:
+                              typeof svc.regularPriceCents === 'number'
+                                ? String(Math.round(svc.regularPriceCents / 100))
+                                : '',
+                            totalStock: String(svc.totalStock),
+                          };
+                          return (
+                            <tr key={svc.id} className="hover:bg-slate-50/70">
+                              <td className="py-3 px-4 font-mono text-xs text-slate-500 whitespace-nowrap">
+                                {svc.sku}
+                              </td>
+                              <td className="py-3 px-4">
+                                <p className="font-semibold text-slate-950">{svc.name}</p>
+                                <p className="text-xs text-slate-500">{svc.category}</p>
+                              </td>
+                              <td className="py-3 px-4">
+                                <input
+                                  type="number"
+                                  aria-label={`Price in ETB for ${svc.name}`}
+                                  value={draft.priceEtb}
+                                  onChange={(e) =>
+                                    setDraftRows((prev) => ({
+                                      ...prev,
+                                      [svc.id]: { ...draft, priceEtb: e.target.value },
+                                    }))
+                                  }
+                                  className="w-24 min-h-[36px] px-2.5 py-1 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md"
+                                />
+                              </td>
+                              <td className="py-3 px-4">
+                                <input
+                                  type="number"
+                                  aria-label={`Regular price in ETB for ${svc.name}`}
+                                  value={draft.regularPriceEtb}
+                                  placeholder="Optional"
+                                  onChange={(e) =>
+                                    setDraftRows((prev) => ({
+                                      ...prev,
+                                      [svc.id]: { ...draft, regularPriceEtb: e.target.value },
+                                    }))
+                                  }
+                                  className="w-24 min-h-[36px] px-2.5 py-1 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md"
+                                />
+                              </td>
+                              <td className="py-3 px-4">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={99}
+                                  aria-label={`Slots for ${svc.name}`}
+                                  value={draft.totalStock}
+                                  onChange={(e) =>
+                                    setDraftRows((prev) => ({
+                                      ...prev,
+                                      [svc.id]: { ...draft, totalStock: e.target.value },
+                                    }))
+                                  }
+                                  className="w-20 min-h-[36px] px-2.5 py-1 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-md"
+                                />
+                              </td>
+                              <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-[#003B8E]">
+                                {svc.availableStock}
+                              </td>
+                              <td className="py-3 px-4 text-right">
+                                <button
+                                  type="button"
+                                  disabled={savingRowId === svc.id}
+                                  onClick={() => handleSaveRow(svc.id)}
+                                  className="inline-flex items-center gap-1 min-h-[34px] px-3 py-1 text-xs font-medium text-white bg-[#003B8E] hover:bg-[#002B6B] rounded-md cursor-pointer disabled:opacity-50"
+                                >
+                                  <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>{savingRowId === svc.id ? 'Saving...' : 'Update'}</span>
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <form
+                    onSubmit={handleAddService}
+                    noValidate
+                    className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-5"
+                  >
+                    <div className="space-y-1 pb-2 border-b border-slate-100">
+                      <h2 className="text-lg font-bold text-[#002B6B]">
+                        Add New Product / Engineering Package
+                      </h2>
+                      <p className="text-xs text-slate-600">
+                        New products appear immediately in the WooCommerce Shop Archive and Store API.
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                      <div className="space-y-1.5">
+                        <label htmlFor="admin-svc-name" className="block text-xs font-medium text-slate-700">
+                          Service / Product Title
+                        </label>
+                        <input
+                          id="admin-svc-name"
+                          type="text"
+                          value={newService.name}
+                          onChange={(e) => setNewService({ ...newService, name: e.target.value })}
+                          placeholder="Telebirr POS Extension"
+                          className="w-full min-h-[40px] px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                        />
+                        {serviceErrors.name && (
+                          <p className="text-xs text-red-700">{serviceErrors.name}</p>
+                        )}
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label htmlFor="admin-svc-cat" className="block text-xs font-medium text-slate-700">
+                          Category
+                        </label>
+                        <select
+                          id="admin-svc-cat"
+                          value={newService.category}
+                          onChange={(e) =>
+                            setNewService({ ...newService, category: e.target.value as ProductCategory })
+                          }
+                          className="w-full min-h-[40px] px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                        >
+                          {SERVICE_CATEGORIES.map((cat) => (
+                            <option key={cat} value={cat}>
+                              {cat}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label htmlFor="admin-svc-sku" className="block text-xs font-medium text-slate-700">
+                          SKU Code
+                        </label>
+                        <input
+                          id="admin-svc-sku"
+                          type="text"
+                          value={newService.sku}
+                          onChange={(e) =>
+                            setNewService({ ...newService, sku: e.target.value.toUpperCase() })
+                          }
+                          placeholder="YRA-EXT-09"
+                          className="w-full min-h-[40px] px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg"
+                        />
+                        {serviceErrors.sku && (
+                          <p className="text-xs text-red-700">{serviceErrors.sku}</p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                      <div className="space-y-1.5">
+                        <label htmlFor="admin-svc-price" className="block text-xs font-medium text-slate-700">
+                          Price (ETB)
+                        </label>
+                        <input
+                          id="admin-svc-price"
+                          type="number"
+                          value={newService.priceEtb}
+                          onChange={(e) => setNewService({ ...newService, priceEtb: e.target.value })}
+                          className="w-full min-h-[40px] px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
+                        />
+                        {serviceErrors.priceEtb && (
+                          <p className="text-xs text-red-700">{serviceErrors.priceEtb}</p>
+                        )}
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label htmlFor="admin-svc-slots" className="block text-xs font-medium text-slate-700">
+                          Sprint Slots
+                        </label>
+                        <input
+                          id="admin-svc-slots"
+                          type="number"
+                          min={1}
+                          max={99}
+                          value={newService.slots}
+                          onChange={(e) => setNewService({ ...newService, slots: e.target.value })}
+                          className="w-full min-h-[40px] px-3 py-2 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
+                        />
+                        {serviceErrors.slots && (
+                          <p className="text-xs text-red-700">{serviceErrors.slots}</p>
+                        )}
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label htmlFor="admin-svc-lead" className="block text-xs font-medium text-slate-700">
+                          Turnaround / Delivery
+                        </label>
+                        <input
+                          id="admin-svc-lead"
+                          type="text"
+                          value={newService.leadTime}
+                          onChange={(e) => setNewService({ ...newService, leadTime: e.target.value })}
+                          className="w-full min-h-[40px] px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label htmlFor="admin-svc-tagline" className="block text-xs font-medium text-slate-700">
+                        Short Summary (Tagline)
+                      </label>
+                      <input
+                        id="admin-svc-tagline"
+                        type="text"
+                        value={newService.tagline}
+                        onChange={(e) => setNewService({ ...newService, tagline: e.target.value })}
+                        placeholder="Concise one-line summary shown on the service card"
+                        className="w-full min-h-[40px] px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                      />
+                      {serviceErrors.tagline && (
+                        <p className="text-xs text-red-700">{serviceErrors.tagline}</p>
+                      )}
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label htmlFor="admin-svc-desc" className="block text-xs font-medium text-slate-700">
+                        Detailed Description
+                      </label>
+                      <textarea
+                        id="admin-svc-desc"
+                        rows={3}
+                        value={newService.description}
+                        onChange={(e) => setNewService({ ...newService, description: e.target.value })}
+                        placeholder="Full scope, tech stack, and deliverables..."
+                        className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                      />
+                      {serviceErrors.description && (
+                        <p className="text-xs text-red-700">{serviceErrors.description}</p>
+                      )}
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={serviceBusy}
+                      className="inline-flex items-center gap-2 min-h-[42px] px-5 py-2 text-sm font-medium text-white bg-[#003B8E] hover:bg-[#002B6B] rounded-lg transition-colors cursor-pointer disabled:opacity-60"
+                    >
+                      <Plus className="w-4 h-4 text-orange-300" aria-hidden="true" />
+                      <span>{serviceBusy ? 'Publishing...' : 'Add Product Listing'}</span>
+                    </button>
+                  </form>
+                </div>
+              )}
+
+              {activeTab === 'customers' && (
+                <div className="bg-white border border-slate-200 rounded-2xl overflow-x-auto">
+                  {customers.length === 0 ? (
+                    <p className="p-8 text-sm text-slate-600 text-center">
+                      No customers or guest chats have signed in yet.
+                    </p>
+                  ) : (
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="bg-[#f8f9fa] border-b border-slate-200 text-xs font-medium text-slate-500">
+                          <th className="py-3 px-4">Customer</th>
+                          <th className="py-3 px-4">Email &amp; Status</th>
+                          <th className="py-3 px-4">Phone</th>
+                          <th className="py-3 px-4">Company</th>
+                          <th className="py-3 px-4 text-right">Joined</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 text-sm">
+                        {customers.map((c) => (
+                          <tr key={c.id}>
+                            <td className="py-3 px-4 font-semibold text-slate-950">
+                              {c.fullName}
+                              <span className="block text-xs font-normal text-slate-500">
+                                {c.isGuest ? 'Guest Chat' : 'Registered'}
+                              </span>
+                            </td>
+                            <td className="py-3 px-4 text-slate-700">
+                              <p>{c.email}</p>
+                              <p className="text-xs text-slate-500">
+                                {c.emailVerified ? 'Verified' : 'Unverified'}
+                              </p>
+                            </td>
+                            <td className="py-3 px-4 font-mono text-xs text-slate-600">
+                              {c.phone || '—'}
+                            </td>
+                            <td className="py-3 px-4 text-slate-600">{c.company || '—'}</td>
+                            <td className="py-3 px-4 text-right text-xs text-slate-500 tabular-nums">
+                              {new Date(c.createdAt).toLocaleDateString()}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              )}
+
+              {activeTab === 'emails' && (
+                <div className="space-y-4">
+                  <div className="bg-blue-50 border border-blue-200 rounded-xl px-4 py-3 text-xs text-[#002B6B]">
+                    {liveMailConfigured
+                      ? 'Live outbound emails are active via RESEND_API_KEY.'
+                      : 'Local Email Outbox active (configure RESEND_API_KEY in Secrets for live delivery). Verification, magic-link, reset, and offline alerts are logged below.'}
+                  </div>
+
+                  {emailOutbox.length === 0 ? (
+                    <div className="bg-white border border-slate-200 rounded-2xl p-8 text-sm text-slate-600 text-center">
+                      No email notifications logged yet.
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {emailOutbox.map((eml) => (
+                        <article
+                          key={eml.id}
+                          className="bg-white border border-slate-200 rounded-xl p-4 space-y-1.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span className="font-mono text-slate-500">
+                              {eml.kind} · {eml.to} · {eml.deliveryStatus}
+                            </span>
+                            <span className="text-slate-400 tabular-nums">
+                              {new Date(eml.createdAt).toLocaleString()}
+                            </span>
+                          </div>
+                          <p className="text-sm font-bold text-[#002B6B]">{eml.subject}</p>
+                          <p className="text-xs text-slate-700 whitespace-pre-line">{eml.text}</p>
+                        </article>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
-          )}
+          </div>
         </div>
       )}
     </section>

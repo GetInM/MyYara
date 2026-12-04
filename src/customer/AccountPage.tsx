@@ -3,9 +3,14 @@ import {
   ArrowLeft,
   Building2,
   CheckCircle2,
+  Download,
+  ExternalLink,
+  Eye,
+  LayoutDashboard,
   LogOut,
   Mail,
   MessageSquare,
+  Package,
   Phone,
   ShieldCheck,
   UserCheck,
@@ -14,23 +19,27 @@ import { NotificationBell } from '../components/NotificationBell';
 import { useRealtimeChat, playSoftNotificationSound } from '../hooks/useRealtimeChat';
 import type { PublicUser } from '../lib/auth';
 import type { ContactInquiryRecord } from '../lib/contact';
-import { formatCurrency } from '../lib/inventory';
+import { formatCurrency, normalizeWooOrderStatus, WOO_ORDER_STATUS_META } from '../lib/inventory';
 import type {
   AttachedProductCard,
   ConversationRecord,
   ConversationThreadView,
   NotificationRecord,
 } from '../lib/messaging';
-import type { OrderRecord, ProductPublicView } from '../lib/types';
+import type { OrderRecord, ProductPublicView, WooDownloadItem } from '../lib/types';
 import { AccountAuthGate } from './AccountAuthGate';
 import { CustomerChatWorkspace } from './CustomerChatWorkspace';
+
+type AccountSection = 'dashboard' | 'orders' | 'downloads' | 'conversations' | 'details';
 
 interface AccountPageProps {
   authUser: PublicUser | null;
   authToken: string | null;
   pendingProduct: ProductPublicView | null;
   pendingGeneralContact: boolean;
+  pendingInitialText?: string | null;
   initialConversationId: string | null;
+  initialSection?: AccountSection;
   resetTokenFromUrl: string | null;
   liveMailConfigured: boolean;
   onAuthSuccess: (user: PublicUser, token: string) => void;
@@ -39,6 +48,7 @@ interface AccountPageProps {
   onConsumeIntent: () => void;
   onClearUrlTokens: () => void;
   onBackToServices: () => void;
+  onOpenAdminInbox: () => void;
   onInspectProduct: (productId: string) => void;
   onUnreadCountChange?: (count: number) => void;
 }
@@ -48,7 +58,9 @@ export function AccountPage({
   authToken,
   pendingProduct,
   pendingGeneralContact,
+  pendingInitialText = null,
   initialConversationId,
+  initialSection = 'conversations',
   resetTokenFromUrl,
   liveMailConfigured,
   onAuthSuccess,
@@ -57,12 +69,11 @@ export function AccountPage({
   onConsumeIntent,
   onClearUrlTokens,
   onBackToServices,
+  onOpenAdminInbox,
   onInspectProduct,
   onUnreadCountChange,
 }: AccountPageProps) {
-  const [accountTab, setAccountTab] = useState<'conversations' | 'inquiries' | 'profile'>(
-    'conversations'
-  );
+  const [accountTab, setAccountTab] = useState<AccountSection>(initialSection);
   const [conversations, setConversations] = useState<
     Array<{ conversation: ConversationRecord; linkedProducts: AttachedProductCard[] }>
   >([]);
@@ -71,6 +82,8 @@ export function AccountPage({
   );
   const [activeThread, setActiveThread] = useState<ConversationThreadView | null>(null);
   const [bookings, setBookings] = useState<OrderRecord[]>([]);
+  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const [downloads, setDownloads] = useState<WooDownloadItem[]>([]);
   const [inquiries, setInquiries] = useState<ContactInquiryRecord[]>([]);
   const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
   const [loadingOverview, setLoadingOverview] = useState(false);
@@ -79,9 +92,14 @@ export function AccountPage({
 
   const intentHandledRef = useRef<string | null>(null);
   const isCustomerSignedIn = authUser?.role === 'customer' && Boolean(authToken);
+  const isGuestSession = authUser?.role === 'customer' && Boolean(authUser.isGuest);
 
   const activeConvIdRef = useRef<string | null>(activeConversationId);
   activeConvIdRef.current = activeConversationId;
+
+  useEffect(() => {
+    setAccountTab(initialSection);
+  }, [initialSection]);
 
   const markReadRest = useCallback(
     async (convId: string) => {
@@ -134,6 +152,7 @@ export function AccountPage({
       if (!res.ok) return;
       const data = await res.json();
       setBookings(Array.isArray(data.bookings) ? data.bookings : []);
+      setDownloads(Array.isArray(data.downloads) ? data.downloads : []);
       setInquiries(Array.isArray(data.inquiries) ? data.inquiries : []);
       const convList = Array.isArray(data.conversations) ? data.conversations : [];
       setConversations(convList);
@@ -192,6 +211,9 @@ export function AccountPage({
 
       if (message.senderRole === 'admin') {
         playSoftNotificationSound();
+        if (message.privateDownload?.url) {
+          void loadOverview();
+        }
       }
     },
     onConversationUpdated: (conversation) => {
@@ -242,13 +264,13 @@ export function AccountPage({
       setActiveThread(null);
       setActiveConversationId(null);
       setBookings([]);
+      setDownloads([]);
       setInquiries([]);
       setNotifications([]);
       intentHandledRef.current = null;
     }
   }, [isCustomerSignedIn, loadOverview]);
 
-  // Handle "Message admin" on a product or "Contact us" intent automatically once authenticated
   useEffect(() => {
     if (!isCustomerSignedIn || !authToken) return;
     if (!pendingProduct && !pendingGeneralContact) return;
@@ -269,9 +291,11 @@ export function AccountPage({
             ? {
                 productId: pendingProduct.id,
                 subject: `Inquiry: ${pendingProduct.name}`,
+                initialText: pendingInitialText || undefined,
               }
             : {
                 subject: 'Contact Us — General Question',
+                initialText: pendingInitialText || undefined,
                 forceNew: true,
               }
         ),
@@ -299,7 +323,14 @@ export function AccountPage({
     };
 
     void createFromIntent();
-  }, [authToken, isCustomerSignedIn, onConsumeIntent, pendingGeneralContact, pendingProduct]);
+  }, [
+    authToken,
+    isCustomerSignedIn,
+    onConsumeIntent,
+    pendingGeneralContact,
+    pendingInitialText,
+    pendingProduct,
+  ]);
 
   const handleSelectConversation = (convId: string) => {
     setAccountTab('conversations');
@@ -323,6 +354,7 @@ export function AccountPage({
     if (!res.ok) return;
     const data = await res.json();
     if (data.thread) {
+      setAccountTab('conversations');
       setActiveConversationId(data.thread.conversation.id);
       setActiveThread(data.thread);
       setConversations((prev) => [
@@ -429,28 +461,38 @@ export function AccountPage({
     0
   );
 
+  const selectedOrder = bookings.find((b) => b.orderId === selectedOrderId) ?? null;
+
   return (
     <section
-      aria-label="Customer Account Area"
+      aria-label="Customer My Account"
       className="max-w-[1280px] mx-auto px-6 pt-8 pb-16 sm:pt-10 sm:pb-20"
     >
       <div className="mb-7 flex flex-wrap items-center justify-between gap-4">
         <div className="space-y-1.5">
-          <button
-            type="button"
-            onClick={onBackToServices}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#003B8E] hover:text-[#002B6B] hover:underline underline-offset-4 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066CC] rounded-sm"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Back to Services</span>
-          </button>
-          <h1 className="text-3xl sm:text-4xl font-bold text-[#002B6B] tracking-tight text-balance">
-            {isCustomerSignedIn ? `Welcome, ${authUser.fullName}` : 'Customer Account & Messaging'}
+          {!isGuestSession && authUser?.role !== 'admin' && (
+            <button
+              type="button"
+              onClick={onBackToServices}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#003B8E] hover:text-[#002B6B] hover:underline underline-offset-4 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066CC] rounded-sm"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Return to Shop</span>
+            </button>
+          )}
+          <h1 className="text-3xl font-bold text-[#002B6B] tracking-tight text-balance">
+            {isGuestSession
+              ? `Guest Messaging — ${authUser.fullName}`
+              : isCustomerSignedIn
+              ? 'My Account'
+              : 'Customer Account & Messaging'}
           </h1>
           <p className="text-sm text-slate-600 max-w-2xl">
-            {isCustomerSignedIn
-              ? 'Manage your live conversations with Yara Technologies, review ETB sprint bookings, and verify your profile.'
-              : 'Sign in, register, request a magic link, or start an instant guest chat to talk with Abdulaziz Alemu directly.'}
+            {isGuestSession
+              ? 'Guests can message Abdulaziz Alemu directly without logging in. Sign in or create a Customer account to unlock Shop, Orders, Downloads, and Checkout.'
+              : isCustomerSignedIn
+              ? 'Manage your WooCommerce orders, project deliverables, direct messages with Yara Technologies, and security settings.'
+              : 'Sign in or create an account to manage orders and conversations.'}
           </p>
         </div>
 
@@ -462,6 +504,16 @@ export function AccountPage({
               onMarkAllRead={handleMarkNotificationsRead}
               label="Customer notifications"
             />
+            {isGuestSession && (
+              <button
+                type="button"
+                data-testid="guest-unlock-portal-btn"
+                onClick={onLogout}
+                className="min-h-[40px] px-4 py-2 text-xs sm:text-sm font-medium text-white bg-[#003B8E] hover:bg-[#002B6B] rounded-lg transition-colors cursor-pointer"
+              >
+                Sign In / Create Account
+              </button>
+            )}
             <button
               type="button"
               onClick={onLogout}
@@ -474,7 +526,43 @@ export function AccountPage({
         )}
       </div>
 
-      {!isCustomerSignedIn ? (
+      {authUser?.role === 'admin' ? (
+        <div
+          data-testid="admin-customer-blocked"
+          className="max-w-xl mx-auto bg-white border border-slate-200 rounded-2xl p-6 sm:p-10 space-y-5"
+        >
+          <div className="flex items-start gap-3 pb-4 border-b border-slate-100">
+            <div className="w-10 h-10 rounded-xl bg-orange-50 border border-orange-200 flex items-center justify-center text-[#C2410C] shrink-0">
+              <ShieldCheck className="w-5 h-5" aria-hidden="true" />
+            </div>
+            <div className="space-y-1">
+              <h2 className="text-xl font-bold text-[#002B6B]">
+                Customer Portal Restricted for Admin
+              </h2>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                You are signed in as an administrator ({authUser.email}). Admin accounts cannot sign up as a customer or send storefront customer messages.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={onOpenAdminInbox}
+              className="min-h-[42px] px-5 py-2 text-xs sm:text-sm font-medium text-white bg-[#003B8E] hover:bg-[#002B6B] rounded-lg transition-colors cursor-pointer"
+            >
+              Open Admin Console
+            </button>
+            <button
+              type="button"
+              onClick={onLogout}
+              className="min-h-[42px] px-4 py-2 text-xs sm:text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer"
+            >
+              Sign Out of Admin
+            </button>
+          </div>
+        </div>
+      ) : !isCustomerSignedIn ? (
         <AccountAuthGate
           pendingProduct={pendingProduct}
           pendingGeneralContact={pendingGeneralContact}
@@ -482,272 +570,461 @@ export function AccountPage({
           onAuthSuccess={onAuthSuccess}
           onClearUrlTokens={onClearUrlTokens}
         />
+      ) : isGuestSession ? (
+        /* Guests see ONLY their isolated direct messaging chat */
+        <CustomerChatWorkspace
+          conversations={conversations}
+          activeThread={activeThread}
+          activeConversationId={activeConversationId}
+          loadingList={loadingOverview}
+          loadingThread={loadingThread}
+          authToken={authToken!}
+          adminOnline={adminOnline}
+          connectionState={connectionState}
+          typingUser={
+            activeConversationId ? typingUsers[activeConversationId] ?? null : null
+          }
+          onSelectConversation={handleSelectConversation}
+          onStartGeneralThread={handleStartGeneralThread}
+          onSendMessage={handleSendMessage}
+          onTypingChange={emitTyping}
+          onInspectProduct={onInspectProduct}
+          onBrowseServices={onBackToServices}
+          isGuest
+          onRequestFullSignup={onLogout}
+        />
       ) : (
-        <div className="space-y-6">
-          {/* /account Sub-navigation Tabs */}
-          <div className="inline-flex flex-wrap items-center gap-1.5 p-1 bg-slate-200/70 rounded-xl">
+        /* Registered Customer: Classic WooCommerce My Account Left Sidebar + Content */
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 items-start">
+          <nav
+            aria-label="My Account Navigation"
+            className="lg:col-span-3 bg-white border border-slate-200 rounded-2xl overflow-hidden divide-y divide-slate-100"
+          >
+            {(
+              [
+                ['dashboard', 'Dashboard', LayoutDashboard],
+                ['orders', `Orders (${bookings.length})`, Package],
+                ['downloads', `Downloads (${downloads.length})`, Download],
+                [
+                  'conversations',
+                  `Conversations (${conversations.length})${totalUnreadMessages > 0 ? ` · ${totalUnreadMessages}` : ''}`,
+                  MessageSquare,
+                ],
+                ['details', 'Account details', UserCheck],
+              ] as const
+            ).map(([key, label, Icon]) => {
+              const active = accountTab === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  data-testid={`account-nav-${key}`}
+                  onClick={() => setAccountTab(key)}
+                  className={`w-full px-4 py-3.5 flex items-center gap-3 text-left text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[#003B8E] text-white'
+                      : 'text-slate-700 hover:bg-slate-50 hover:text-[#003B8E]'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{label}</span>
+                </button>
+              );
+            })}
             <button
               type="button"
-              data-testid="account-tab-conversations"
-              onClick={() => setAccountTab('conversations')}
-              className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
-                accountTab === 'conversations'
-                  ? 'bg-[#003B8E] text-white shadow-sm'
-                  : 'text-slate-600 hover:text-[#003B8E]'
-              }`}
+              onClick={onLogout}
+              className="w-full px-4 py-3.5 flex items-center gap-3 text-left text-xs sm:text-sm font-semibold text-slate-600 hover:bg-red-50 hover:text-red-700 transition-colors cursor-pointer"
             >
-              <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>
-                My Conversations ({conversations.length})
-                {totalUnreadMessages > 0 ? ` · ${totalUnreadMessages} unread` : ''}
-              </span>
+              <LogOut className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Sign out</span>
             </button>
-            <button
-              type="button"
-              data-testid="account-tab-inquiries"
-              onClick={() => setAccountTab('inquiries')}
-              className={`px-4 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
-                accountTab === 'inquiries'
-                  ? 'bg-[#003B8E] text-white shadow-sm'
-                  : 'text-slate-600 hover:text-[#003B8E]'
-              }`}
-            >
-              My Inquiries &amp; Bookings ({bookings.length + inquiries.length})
-            </button>
-            <button
-              type="button"
-              data-testid="account-tab-profile"
-              onClick={() => setAccountTab('profile')}
-              className={`px-4 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
-                accountTab === 'profile'
-                  ? 'bg-[#003B8E] text-white shadow-sm'
-                  : 'text-slate-600 hover:text-[#003B8E]'
-              }`}
-            >
-              Profile &amp; Security
-            </button>
-          </div>
+          </nav>
 
-          {accountTab === 'conversations' && (
-            <CustomerChatWorkspace
-              conversations={conversations}
-              activeThread={activeThread}
-              activeConversationId={activeConversationId}
-              loadingList={loadingOverview}
-              loadingThread={loadingThread}
-              authToken={authToken!}
-              adminOnline={adminOnline}
-              connectionState={connectionState}
-              typingUser={
-                activeConversationId ? typingUsers[activeConversationId] ?? null : null
-              }
-              onSelectConversation={handleSelectConversation}
-              onStartGeneralThread={handleStartGeneralThread}
-              onSendMessage={handleSendMessage}
-              onTypingChange={emitTyping}
-              onInspectProduct={onInspectProduct}
-              onBrowseServices={onBackToServices}
-            />
-          )}
-
-          {accountTab === 'inquiries' && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
-                <h2 className="text-lg font-bold text-[#002B6B]">
-                  Confirmed ETB Bookings ({bookings.length})
-                </h2>
-                {bookings.length === 0 ? (
-                  <p className="text-sm text-slate-600 bg-[#f8f9fa] border border-slate-200 rounded-xl p-5">
-                    No confirmed sprint bookings yet. Reserve a service from the catalog to lock your slot.
+          <div className="lg:col-span-9 min-w-0">
+            {accountTab === 'dashboard' && (
+              <div data-testid="woo-account-dashboard" className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-6">
+                <div className="space-y-2">
+                  <p className="text-sm text-slate-700">
+                    Hello <strong className="text-[#002B6B]">{authUser.fullName}</strong> (not {authUser.fullName}?{' '}
+                    <button type="button" onClick={onLogout} className="text-[#003B8E] underline cursor-pointer">
+                      Sign out
+                    </button>
+                    )
                   </p>
-                ) : (
-                  <div className="space-y-3">
-                    {bookings.map((order) => (
-                      <div
-                        key={order.orderId}
-                        className="border border-slate-200 rounded-xl p-4 flex items-center justify-between gap-3"
-                      >
-                        <div className="space-y-1">
-                          <p className="text-xs font-mono text-slate-500">
-                            Booking #{order.orderId} ·{' '}
-                            {new Date(order.createdAt).toLocaleDateString()}
-                          </p>
-                          <p className="text-sm font-semibold text-slate-950">
-                            {order.items.map((i) => `${i.qty}× ${i.name}`).join(', ')}
-                          </p>
-                        </div>
-                        <p className="font-mono tabular-nums text-sm font-bold text-[#002B6B]">
-                          {formatCurrency(order.totals.totalCents)}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
-                <div className="flex items-center justify-between gap-3">
-                  <h2 className="text-lg font-bold text-[#002B6B]">
-                    Product Inquiries &amp; Threads ({conversations.length + inquiries.length})
-                  </h2>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAccountTab('conversations');
-                      void handleStartGeneralThread('New Product Inquiry');
-                    }}
-                    className="text-xs font-semibold text-[#003B8E] hover:underline cursor-pointer"
-                  >
-                    New Chat Inquiry →
-                  </button>
+                  <p className="text-sm text-slate-600 leading-relaxed">
+                    From your account dashboard you can view your{' '}
+                    <button type="button" onClick={() => setAccountTab('orders')} className="text-[#003B8E] font-medium underline cursor-pointer">
+                      recent orders
+                    </button>
+                    , access{' '}
+                    <button type="button" onClick={() => setAccountTab('downloads')} className="text-[#003B8E] font-medium underline cursor-pointer">
+                      deliverable downloads
+                    </button>
+                    , chat with{' '}
+                    <button type="button" onClick={() => setAccountTab('conversations')} className="text-[#003B8E] font-medium underline cursor-pointer">
+                      Abdulaziz Alemu
+                    </button>
+                    , and manage your{' '}
+                    <button type="button" onClick={() => setAccountTab('details')} className="text-[#003B8E] font-medium underline cursor-pointer">
+                      account details
+                    </button>
+                    .
+                  </p>
                 </div>
 
-                {conversations.length === 0 && inquiries.length === 0 ? (
-                  <p className="text-sm text-slate-600 bg-[#f8f9fa] border border-slate-200 rounded-xl p-5">
-                    No product inquiries submitted yet. Start a conversation from any service card.
-                  </p>
-                ) : (
-                  <div className="space-y-3">
-                    {conversations.map(({ conversation: conv }) => (
-                      <button
-                        key={conv.id}
-                        type="button"
-                        onClick={() => handleSelectConversation(conv.id)}
-                        className="w-full text-left border border-slate-200 hover:border-[#003B8E] rounded-xl p-4 space-y-1 transition-colors cursor-pointer"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-[#002B6B]">
-                            {conv.subject}
-                          </span>
-                          <span className="text-xs font-semibold text-[#C2410C] capitalize">
-                            {conv.status}
-                          </span>
-                        </div>
-                        <p className="text-xs text-slate-600 line-clamp-1">
-                          {conv.lastMessagePreview}
-                        </p>
-                      </button>
-                    ))}
-                    {inquiries.map((inq) => (
-                      <div
-                        key={inq.inquiryId}
-                        className="border border-slate-200 rounded-xl p-4 space-y-1"
-                      >
-                        <div className="flex items-center justify-between gap-2 text-xs">
-                          <span className="font-mono text-slate-500">
-                            {inq.inquiryId} · {inq.topic}
-                          </span>
-                          <span className="font-semibold text-[#C2410C] capitalize">
-                            {inq.status || 'new'}
-                          </span>
-                        </div>
-                        <p className="text-xs text-slate-700">{inq.message}</p>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {accountTab === 'profile' && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-              <article className="lg:col-span-6 bg-white border border-slate-200 rounded-2xl p-6 space-y-5">
-                <div className="flex items-center gap-3 pb-4 border-b border-slate-100">
-                  <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-100 flex items-center justify-center text-[#003B8E]">
-                    <UserCheck className="w-5 h-5" aria-hidden="true" />
-                  </div>
-                  <div>
-                    <p className="text-xs font-semibold text-[#C2410C]">
-                      {authUser.isGuest ? 'Guest Chat Session' : 'Registered Customer'}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className="border border-slate-200 rounded-xl p-4 space-y-1">
+                    <p className="text-xs text-slate-500">Placed Orders</p>
+                    <p className="font-mono tabular-nums text-2xl font-bold text-[#002B6B]">
+                      {bookings.length}
                     </p>
-                    <h2 className="text-lg font-bold text-[#002B6B]">{authUser.fullName}</h2>
+                  </div>
+                  <div className="border border-slate-200 rounded-xl p-4 space-y-1">
+                    <p className="text-xs text-slate-500">Available Downloads</p>
+                    <p className="font-mono tabular-nums text-2xl font-bold text-[#003B8E]">
+                      {downloads.length}
+                    </p>
+                  </div>
+                  <div className="border border-slate-200 rounded-xl p-4 space-y-1">
+                    <p className="text-xs text-slate-500">Unread Admin Replies</p>
+                    <p className="font-mono tabular-nums text-2xl font-bold text-[#C2410C]">
+                      {totalUnreadMessages}
+                    </p>
                   </div>
                 </div>
+              </div>
+            )}
 
-                <dl className="space-y-3 text-sm">
-                  <div className="flex items-center gap-2.5 text-slate-700">
-                    <Mail className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
-                    <dd className="break-all">{authUser.email}</dd>
-                  </div>
-                  {authUser.phone && (
-                    <div className="flex items-center gap-2.5 text-slate-700">
-                      <Phone className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
-                      <dd className="font-mono tabular-nums">{authUser.phone}</dd>
-                    </div>
-                  )}
-                  {authUser.company && (
-                    <div className="flex items-center gap-2.5 text-slate-700">
-                      <Building2 className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
-                      <dd>{authUser.company}</dd>
-                    </div>
-                  )}
-                </dl>
-              </article>
-
-              <article className="lg:col-span-6 bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
-                <div className="flex items-center gap-2">
-                  <ShieldCheck className="w-5 h-5 text-[#003B8E]" aria-hidden="true" />
-                  <h2 className="text-lg font-bold text-[#002B6B]">
-                    Email Verification &amp; Security
-                  </h2>
-                </div>
-
-                {profileNotice && (
-                  <p className="text-xs font-medium text-[#002B6B] bg-blue-50 border border-blue-200 rounded-lg px-3.5 py-2.5">
-                    {profileNotice}
-                  </p>
-                )}
-
-                <div className="border border-slate-200 rounded-xl p-4 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-slate-700">Email Status</span>
-                    <span
-                      className={`inline-flex items-center gap-1 text-xs font-semibold ${
-                        authUser.emailVerified ? 'text-emerald-700' : 'text-[#C2410C]'
-                      }`}
-                    >
-                      {authUser.emailVerified && (
-                        <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                      )}
-                      <span>
-                        {authUser.emailVerified
-                          ? 'Verified'
-                          : authUser.isGuest
-                          ? 'Guest Email (Unverified)'
-                          : 'Pending Verification'}
-                      </span>
-                    </span>
-                  </div>
-
-                  {!authUser.emailVerified && !authUser.isGuest && (
-                    <div className="flex flex-wrap items-center gap-2">
+            {accountTab === 'orders' && (
+              <div data-testid="woo-account-orders" className="space-y-5">
+                {selectedOrder && (
+                  <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
+                      <div>
+                        <p className="text-xs font-mono text-slate-500">
+                          Order #{selectedOrder.orderId} ·{' '}
+                          {new Date(selectedOrder.createdAt).toLocaleString()}
+                        </p>
+                        <h2 className="text-lg font-bold text-[#002B6B]">
+                          Status:{' '}
+                          {
+                            (
+                              WOO_ORDER_STATUS_META[
+                                normalizeWooOrderStatus(selectedOrder.status)
+                              ] ?? { label: selectedOrder.status }
+                            ).label
+                          }
+                        </h2>
+                      </div>
                       <button
                         type="button"
-                        onClick={handleResendVerification}
-                        className="min-h-[36px] px-3.5 py-1.5 text-xs font-semibold text-[#003B8E] bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg cursor-pointer"
+                        onClick={() => setSelectedOrderId(null)}
+                        className="text-xs font-semibold text-slate-600 hover:underline cursor-pointer"
                       >
-                        Resend Verification Email
+                        Close details
                       </button>
-                      {!liveMailConfigured && (
+                    </div>
+
+                    <div className="divide-y divide-slate-100 text-sm">
+                      {selectedOrder.items.map((it) => (
+                        <div key={it.productId} className="py-2.5 flex justify-between gap-4">
+                          <span>
+                            <strong>{it.name}</strong> × {it.qty}
+                          </span>
+                          <span className="font-mono tabular-nums">
+                            {formatCurrency(it.lineTotalCents)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+
+                    {selectedOrder.orderNotes && selectedOrder.orderNotes.length > 0 && (
+                      <div className="pt-3 border-t border-slate-100 space-y-2">
+                        <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wide">
+                          Order Updates &amp; Notes
+                        </h3>
+                        <ul className="space-y-2 text-xs">
+                          {selectedOrder.orderNotes
+                            .filter((n) => n.customerVisible)
+                            .map((note) => (
+                              <li
+                                key={note.id}
+                                className="bg-[#f8f9fa] border border-slate-200 rounded-lg p-3 space-y-1"
+                              >
+                                <p className="text-slate-500 font-mono">
+                                  {new Date(note.createdAt).toLocaleString()} · {note.author}
+                                </p>
+                                <p className="text-slate-800">{note.note}</p>
+                              </li>
+                            ))}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="bg-white border border-slate-200 rounded-2xl overflow-x-auto">
+                  {bookings.length === 0 ? (
+                    <div className="p-8 text-center space-y-3">
+                      <p className="text-sm text-slate-600">
+                        No order has been made yet.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={onBackToServices}
+                        className="min-h-[40px] px-4 py-2 text-xs font-semibold text-white bg-[#003B8E] hover:bg-[#002B6B] rounded-lg cursor-pointer"
+                      >
+                        Browse products
+                      </button>
+                    </div>
+                  ) : (
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="bg-[#f8f9fa] border-b border-slate-200 text-xs font-semibold text-slate-600">
+                          <th className="py-3 px-4">Order</th>
+                          <th className="py-3 px-4">Date</th>
+                          <th className="py-3 px-4">Status</th>
+                          <th className="py-3 px-4">Total</th>
+                          <th className="py-3 px-4 text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 text-sm">
+                        {bookings.map((order) => {
+                          const st = normalizeWooOrderStatus(order.status);
+                          const label = WOO_ORDER_STATUS_META[st]?.label ?? st;
+                          return (
+                            <tr key={order.orderId} className="hover:bg-slate-50/70">
+                              <td className="py-3.5 px-4 font-mono text-xs font-semibold text-[#002B6B]">
+                                #{order.orderId}
+                              </td>
+                              <td className="py-3.5 px-4 text-xs text-slate-600 tabular-nums">
+                                {new Date(order.createdAt).toLocaleDateString()}
+                              </td>
+                              <td className="py-3.5 px-4 text-xs font-semibold text-[#003B8E]">
+                                {label}
+                              </td>
+                              <td className="py-3.5 px-4 font-mono tabular-nums font-semibold text-slate-900">
+                                {formatCurrency(order.totals.totalCents)}
+                              </td>
+                              <td className="py-3.5 px-4 text-right space-x-2 whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSelectedOrderId(
+                                      selectedOrderId === order.orderId ? null : order.orderId
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#003B8E] bg-blue-50 hover:bg-blue-100 rounded-md cursor-pointer"
+                                >
+                                  <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>{selectedOrderId === order.orderId ? 'Hide' : 'View'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleStartGeneralThread(`Order #${order.orderId} Support`)
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#C2410C] bg-orange-50 hover:bg-orange-100 rounded-md cursor-pointer"
+                                >
+                                  <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>Ask Admin</span>
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {accountTab === 'downloads' && (
+              <div data-testid="woo-account-downloads" className="bg-white border border-slate-200 rounded-2xl overflow-x-auto">
+                {downloads.length === 0 ? (
+                  <div className="p-8 text-center space-y-2">
+                    <p className="text-sm font-semibold text-slate-900">No downloads available yet.</p>
+                    <p className="text-xs text-slate-600">
+                      Deliverables unlock here automatically when your WooCommerce order is marked Completed or when Admin shares a private deliverable link in chat.
+                    </p>
+                  </div>
+                ) : (
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="bg-[#f8f9fa] border-b border-slate-200 text-xs font-semibold text-slate-600">
+                        <th className="py-3 px-4">Deliverable</th>
+                        <th className="py-3 px-4">Source</th>
+                        <th className="py-3 px-4">Date</th>
+                        <th className="py-3 px-4 text-right">Download</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-sm">
+                      {downloads.map((dl) => (
+                        <tr key={dl.id}>
+                          <td className="py-3.5 px-4">
+                            <p className="font-semibold text-slate-950">{dl.title}</p>
+                            {dl.note && <p className="text-xs text-slate-500">{dl.note}</p>}
+                          </td>
+                          <td className="py-3.5 px-4 text-xs text-slate-600">
+                            {dl.orderId ? `Order #${dl.orderId}` : 'Admin Direct Share'}
+                          </td>
+                          <td className="py-3.5 px-4 text-xs text-slate-500 tabular-nums">
+                            {new Date(dl.grantedAt).toLocaleDateString()}
+                          </td>
+                          <td className="py-3.5 px-4 text-right">
+                            <a
+                              href={dl.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#003B8E] hover:bg-[#002B6B] rounded-lg"
+                            >
+                              <span>Access Link</span>
+                              <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                            </a>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            )}
+
+            {accountTab === 'conversations' && (
+              <div className="space-y-5">
+                <CustomerChatWorkspace
+                  conversations={conversations}
+                  activeThread={activeThread}
+                  activeConversationId={activeConversationId}
+                  loadingList={loadingOverview}
+                  loadingThread={loadingThread}
+                  authToken={authToken!}
+                  adminOnline={adminOnline}
+                  connectionState={connectionState}
+                  typingUser={
+                    activeConversationId ? typingUsers[activeConversationId] ?? null : null
+                  }
+                  onSelectConversation={handleSelectConversation}
+                  onStartGeneralThread={handleStartGeneralThread}
+                  onSendMessage={handleSendMessage}
+                  onTypingChange={emitTyping}
+                  onInspectProduct={onInspectProduct}
+                  onBrowseServices={onBackToServices}
+                />
+
+                {inquiries.length > 0 && (
+                  <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+                    <h3 className="text-sm font-bold text-[#002B6B]">
+                      Submitted Contact Form Inquiries ({inquiries.length})
+                    </h3>
+                    <div className="space-y-2">
+                      {inquiries.map((inq) => (
+                        <div key={inq.inquiryId} className="border border-slate-200 rounded-xl p-3 text-xs space-y-1">
+                          <p className="font-mono text-slate-500">
+                            {inq.inquiryId} · {inq.topic} · {inq.status || 'new'}
+                          </p>
+                          <p className="text-slate-700">{inq.message}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {accountTab === 'details' && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                <article className="bg-white border border-slate-200 rounded-2xl p-6 space-y-5">
+                  <div className="flex items-center gap-3 pb-4 border-b border-slate-100">
+                    <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-100 flex items-center justify-center text-[#003B8E]">
+                      <UserCheck className="w-5 h-5" aria-hidden="true" />
+                    </div>
+                    <div>
+                      <p className="text-xs font-semibold text-[#C2410C]">Registered Customer</p>
+                      <h2 className="text-lg font-bold text-[#002B6B]">{authUser.fullName}</h2>
+                    </div>
+                  </div>
+
+                  <dl className="space-y-3 text-sm">
+                    <div className="flex items-center gap-2.5 text-slate-700">
+                      <Mail className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
+                      <dd className="break-all">{authUser.email}</dd>
+                    </div>
+                    {authUser.phone && (
+                      <div className="flex items-center gap-2.5 text-slate-700">
+                        <Phone className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
+                        <dd className="font-mono tabular-nums">{authUser.phone}</dd>
+                      </div>
+                    )}
+                    {authUser.company && (
+                      <div className="flex items-center gap-2.5 text-slate-700">
+                        <Building2 className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
+                        <dd>{authUser.company}</dd>
+                      </div>
+                    )}
+                  </dl>
+                </article>
+
+                <article className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck className="w-5 h-5 text-[#003B8E]" aria-hidden="true" />
+                    <h2 className="text-lg font-bold text-[#002B6B]">
+                      Email Verification &amp; Security
+                    </h2>
+                  </div>
+
+                  {profileNotice && (
+                    <p className="text-xs font-medium text-[#002B6B] bg-blue-50 border border-blue-200 rounded-lg px-3.5 py-2.5">
+                      {profileNotice}
+                    </p>
+                  )}
+
+                  <div className="border border-slate-200 rounded-xl p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-slate-700">Email Status</span>
+                      <span
+                        className={`inline-flex items-center gap-1 text-xs font-semibold ${
+                          authUser.emailVerified ? 'text-emerald-700' : 'text-[#C2410C]'
+                        }`}
+                      >
+                        {authUser.emailVerified && (
+                          <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        )}
+                        <span>
+                          {authUser.emailVerified ? 'Verified' : 'Pending Verification'}
+                        </span>
+                      </span>
+                    </div>
+
+                    {!authUser.emailVerified && (
+                      <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
-                          onClick={handlePreviewVerifyNow}
-                          className="min-h-[36px] px-3.5 py-1.5 text-xs font-semibold text-white bg-[#003B8E] hover:bg-[#002B6B] rounded-lg cursor-pointer"
+                          onClick={handleResendVerification}
+                          className="min-h-[36px] px-3.5 py-1.5 text-xs font-semibold text-[#003B8E] bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg cursor-pointer"
                         >
-                          Confirm Verification (Preview)
+                          Resend Verification Email
                         </button>
-                      )}
-                    </div>
-                  )}
-                </div>
+                        {!liveMailConfigured && (
+                          <button
+                            type="button"
+                            onClick={handlePreviewVerifyNow}
+                            className="min-h-[36px] px-3.5 py-1.5 text-xs font-semibold text-white bg-[#003B8E] hover:bg-[#002B6B] rounded-lg cursor-pointer"
+                          >
+                            Confirm Verification (Preview)
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
 
-                {!authUser.isGuest && (
                   <div className="border border-slate-200 rounded-xl p-4 flex items-center justify-between gap-3">
                     <div>
                       <p className="text-xs font-semibold text-slate-900">Password Reset</p>
                       <p className="text-xs text-slate-500">
-                        Send a one-time password reset link to {authUser.email}.
+                        Send a one-time reset link to {authUser.email}.
                       </p>
                     </div>
                     <button
@@ -758,10 +1035,10 @@ export function AccountPage({
                       Send Reset Link
                     </button>
                   </div>
-                )}
-              </article>
-            </div>
-          )}
+                </article>
+              </div>
+            )}
+          </div>
         </div>
       )}
     </section>

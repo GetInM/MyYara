@@ -35,6 +35,8 @@ interface CustomerChatWorkspaceProps {
   onTypingChange: (conversationId: string, isTyping: boolean) => void;
   onInspectProduct: (productId: string) => void;
   onBrowseServices: () => void;
+  isGuest?: boolean;
+  onRequestFullSignup?: () => void;
 }
 
 const STATUS_LABELS: Record<ConversationRecord['status'], string> = {
@@ -59,6 +61,8 @@ export function CustomerChatWorkspace({
   onTypingChange,
   onInspectProduct,
   onBrowseServices,
+  isGuest = false,
+  onRequestFullSignup,
 }: CustomerChatWorkspaceProps) {
   const [draftsByConv, setDraftsByConv] = useState<Record<string, string>>({});
   const [creatingGeneral, setCreatingGeneral] = useState(false);
@@ -109,15 +113,29 @@ export function CustomerChatWorkspace({
             <div className="p-6 text-center space-y-3">
               <p className="text-sm font-semibold text-[#002B6B]">No conversations yet</p>
               <p className="text-xs text-slate-600 leading-relaxed">
-                Click Contact Us above or pick Message Admin on any service card to begin chatting in real time.
+                {isGuest
+                  ? 'Click Contact Us above to message Abdulaziz Alemu directly as a guest.'
+                  : 'Click Contact Us above or pick Message Admin on any service card to begin chatting in real time.'}
               </p>
-              <button
-                type="button"
-                onClick={onBrowseServices}
-                className="min-h-[38px] px-4 py-1.5 text-xs font-semibold text-[#003B8E] bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg cursor-pointer"
-              >
-                Browse Services
-              </button>
+              {isGuest ? (
+                onRequestFullSignup && (
+                  <button
+                    type="button"
+                    onClick={onRequestFullSignup}
+                    className="min-h-[38px] px-4 py-1.5 text-xs font-semibold text-[#003B8E] bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg cursor-pointer"
+                  >
+                    Sign In / Sign Up for Services
+                  </button>
+                )
+              ) : (
+                <button
+                  type="button"
+                  onClick={onBrowseServices}
+                  className="min-h-[38px] px-4 py-1.5 text-xs font-semibold text-[#003B8E] bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg cursor-pointer"
+                >
+                  Browse Services
+                </button>
+              )}
             </div>
           ) : (
             conversations.map(({ conversation: conv, linkedProducts }) => {

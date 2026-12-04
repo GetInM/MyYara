@@ -3,12 +3,16 @@ import assert from 'node:assert/strict';
 import {
   RESERVATION_TTL_MS,
   buildCartForSession,
+  calculateTotals,
   commitOrderAtomically,
   formatCurrency,
   getProductPublicView,
+  queryAndSortProducts,
   reapExpiredReservations,
   reserveProductForSession,
   restockCatalogToInitial,
+  transitionWooOrderStatus,
+  validateCouponCode,
 } from './inventory';
 import type { InventoryLedgerState } from './types';
 
@@ -143,6 +147,7 @@ test('atomic checkout deducts physical stock, calculates server totals, and supp
   assert.equal(commit1.ok, true);
   if (commit1.ok) {
     assert.equal(commit1.idempotentReplay, false);
+    assert.equal(commit1.order.status, 'processing');
     assert.equal(commit1.order.totals.subtotalCents, 3000000); // ETB 30,000
     assert.equal(commit1.order.totals.shippingCents, 0); // complimentary onboarding >= ETB 25,000
     assert.equal(commit1.order.totals.taxCents, 450000); // 15% VAT on ETB 30,000
@@ -171,6 +176,76 @@ test('atomic checkout deducts physical stock, calculates server totals, and supp
   }
   assert.equal(state.products.lamp.totalStock, 2);
   assert.equal(state.products.clock.totalStock, 1);
+});
+
+test('WooCommerce coupons apply server discounts and order cancel restores slots', () => {
+  const validCoupon = validateCouponCode('yara10', 2000000);
+  assert.equal(validCoupon.ok, true);
+  const invalidCoupon = validateCouponCode('BOGUS', 2000000);
+  assert.equal(invalidCoupon.ok, false);
+
+  const totals = calculateTotals([{ priceCents: 2000000, qty: 1 }], 'YARA10');
+  assert.equal(totals.discountCents, 200000);
+  assert.equal(totals.couponCode, 'YARA10');
+
+  const state = makeTestState();
+  const now = 3_000_000;
+  reserveProductForSession(state, 'cust-1', 'clock', 1, now);
+  const res = commitOrderAtomically(state, {
+    sessionId: 'cust-1',
+    idempotencyKey: 'idem-woo-1',
+    orderId: 'YARA-1041',
+    shipping: {
+      fullName: 'Hanna Girma',
+      email: 'hanna@example.com',
+      addressLine1: 'Bole Road',
+      city: 'Addis Ababa',
+      postalCode: '1000',
+      country: 'Ethiopia',
+    },
+    payment: {
+      tokenId: 'pm_tok_999',
+      brand: 'Visa',
+      last4: '4242',
+      expMonth: '09',
+      expYear: '2029',
+      cardholderName: 'Hanna Girma',
+      authorizedAt: now,
+    },
+    now,
+  });
+  assert.equal(res.ok, true);
+  assert.equal(state.products.clock.totalStock, 1);
+
+  const cancelled = transitionWooOrderStatus(state, {
+    orderId: 'YARA-1041',
+    nextStatus: 'cancelled',
+    note: 'Client rescheduled sprint window.',
+    authorName: 'Abdulaziz Alemu',
+    now: now + 5000,
+  });
+  assert.equal(cancelled.ok, true);
+  if (cancelled.ok) {
+    assert.equal(cancelled.order.status, 'cancelled');
+    assert.equal(cancelled.stockRestored, true);
+    assert.equal(state.products.clock.totalStock, 2);
+  }
+});
+
+test('WooCommerce product archive filter & sort work cleanly', () => {
+  const state = makeTestState();
+  const now = 1_000_000;
+  const views = Object.keys(state.products).map((id) =>
+    getProductPublicView(state, id, 's1', now)!
+  );
+  const asc = queryAndSortProducts(views, { orderby: 'price' });
+  assert.equal(asc[0].id, 'clock');
+  const filtered = queryAndSortProducts(views, {
+    category: 'Software & Web Apps',
+    maxPriceCents: 2500000,
+  });
+  assert.equal(filtered.length, 1);
+  assert.equal(filtered[0].id, 'lamp');
 });
 
 test('restock restores depleted products back to initial batch quantity', () => {

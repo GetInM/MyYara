@@ -209,6 +209,22 @@ class AuthStore {
     }
   }
 
+  public isReservedAdminEmail(emailInput: string): boolean {
+    const normalized = emailInput.trim().toLowerCase();
+    if (!normalized) return false;
+    const configuredNotify = process.env.ADMIN_NOTIFY_EMAIL?.trim().toLowerCase();
+    if (normalized === 'abdulazizalemu0@gmail.com') {
+      return true;
+    }
+    if (configuredNotify && normalized === configuredNotify) {
+      return true;
+    }
+    if (this.state.claimedAdmin && this.state.claimedAdmin.email === normalized) {
+      return true;
+    }
+    return false;
+  }
+
   public getCustomerById(customerId: string): PublicUser | null {
     const c = this.state.customers.find((u) => u.id === customerId);
     return c ? toPublicCustomer(c) : null;
@@ -238,6 +254,15 @@ class AuthStore {
     }
 
     const email = input.email!.trim().toLowerCase();
+    if (this.isReservedAdminEmail(email)) {
+      return {
+        ok: false,
+        status: 403,
+        message: 'Administrator accounts cannot sign up as a customer.',
+        errors: { email: 'Reserved administrator email cannot register as a customer.' },
+      };
+    }
+
     const existing = this.state.customers.find((c) => c.email === email);
     if (existing && !existing.isGuest) {
       return {
@@ -318,6 +343,15 @@ class AuthStore {
     }
 
     const email = input.email!.trim().toLowerCase();
+    if (this.isReservedAdminEmail(email)) {
+      return {
+        ok: false,
+        status: 403,
+        message: 'Administrator accounts cannot start a customer guest chat.',
+        errors: { email: 'Reserved administrator email cannot message as a customer.' },
+      };
+    }
+
     const existing = this.state.customers.find((c) => c.email === email);
     if (existing && !existing.isGuest) {
       return {
@@ -374,6 +408,14 @@ class AuthStore {
     }
 
     const email = input.email!.trim().toLowerCase();
+    if (this.isReservedAdminEmail(email)) {
+      return {
+        ok: false,
+        status: 403,
+        message: 'Administrator accounts must sign in through the Admin portal, not as a customer.',
+      };
+    }
+
     const customer = this.state.customers.find((c) => c.email === email);
     if (!customer) {
       return { ok: false, status: 401, message: 'Invalid email or password.' };
@@ -413,6 +455,15 @@ class AuthStore {
       return { ok: false, status: 400, message: 'Enter a valid email address.', errors };
     }
     const email = emailInput!.trim().toLowerCase();
+    if (this.isReservedAdminEmail(email)) {
+      return {
+        ok: false,
+        status: 403,
+        message: 'Administrator accounts cannot use customer magic-link sign-in.',
+        errors: { email: 'Reserved administrator email cannot sign in as a customer.' },
+      };
+    }
+
     let customer = this.state.customers.find((c) => c.email === email);
     if (!customer) {
       const localName = email.split('@')[0].replace(/[._-]+/g, ' ').trim() || 'Customer';
@@ -465,6 +516,9 @@ class AuthStore {
     );
     if (!customer) {
       return { ok: false, status: 401, message: 'This magic link is invalid or has expired.' };
+    }
+    if (this.isReservedAdminEmail(customer.email)) {
+      return { ok: false, status: 403, message: 'Administrator accounts cannot sign in as a customer.' };
     }
     customer.magicTokenHash = undefined;
     customer.magicExpiresAt = undefined;
@@ -550,6 +604,12 @@ class AuthStore {
       return { ok: false, status: 400, message: 'Enter a valid email address.', errors };
     }
     const email = emailInput!.trim().toLowerCase();
+    if (this.isReservedAdminEmail(email)) {
+      return {
+        ok: true,
+        message: 'If an account matches that email, a password reset link has been sent.',
+      };
+    }
     const customer = this.state.customers.find((c) => c.email === email);
     if (customer) {
       const rawToken = crypto.randomBytes(24).toString('hex');

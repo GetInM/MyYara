@@ -8,9 +8,14 @@ import {
   clearSessionCart,
   commitOrderAtomically,
   getProductPublicView,
+  normalizeWooOrderStatus,
+  queryAndSortProducts,
   reapExpiredReservations,
   reserveProductForSession,
   restockCatalogToInitial,
+  slugifyProductName,
+  transitionWooOrderStatus,
+  validateCouponCode,
 } from '../lib/inventory';
 import {
   detectCardBrand,
@@ -25,7 +30,13 @@ import type {
   OrderRecord,
   PaymentSummary,
   ProductCatalogEntry,
+  ProductCategory,
+  ProductPublicView,
   ShippingDetails,
+  WooAnalyticsSummary,
+  WooDownloadItem,
+  WooOrderStatus,
+  WooSortOption,
 } from '../lib/types';
 
 interface StoredPaymentToken {
@@ -41,14 +52,25 @@ interface StoredPaymentToken {
   used: boolean;
 }
 
+const ALL_CATEGORIES: ProductCategory[] = [
+  'Software & Web Apps',
+  'Browser Extensions & Plugins',
+  'APIs, Cloud & Integrations',
+  'AI Systems & Automations',
+  'UI/UX & Productivity Systems',
+  'Maintenance & Retainers',
+];
+
 const SEED_PRODUCTS: ProductCatalogEntry[] = [
   {
     id: 'saas-platform-dev',
+    slug: 'custom-micro-saas-platform-build',
     sku: 'YRA-SW-01',
     name: 'Custom Micro-SaaS Platform Build',
     category: 'Software & Web Apps',
     edition: 'Sprint 04',
     priceCents: 8500000, // ETB 85,000
+    regularPriceCents: 9500000,
     initialStock: 4,
     totalStock: 4,
     imageUrl: '/src/assets/images/product_dev_tools_1796360625877.jpg',
@@ -56,6 +78,8 @@ const SEED_PRODUCTS: ProductCatalogEntry[] = [
     description:
       'End-to-end engineering of a production-ready multi-tenant SaaS application including role-based access control, automated billing workflows, real-time analytics views, and cloud deployment.',
     leadTime: '3–4 weeks delivery · Dedicated sprint',
+    deliverableLabel: 'SaaS Architecture Blueprint & Starter Repo Access',
+    deliverableUrl: 'https://yaratech.et/deliverables/yara-sw-01-starter',
     specs: [
       { label: 'Core Stack', value: 'React, TypeScript, Node.js, PostgreSQL' },
       { label: 'Included Modules', value: 'Auth, RBAC, Billing Hooks & Admin UI' },
@@ -65,6 +89,7 @@ const SEED_PRODUCTS: ProductCatalogEntry[] = [
   },
   {
     id: 'business-portal-app',
+    slug: 'inventory-and-client-portal-web-app',
     sku: 'YRA-SW-02',
     name: 'Inventory & Client Portal Web App',
     category: 'Software & Web Apps',
@@ -77,6 +102,8 @@ const SEED_PRODUCTS: ProductCatalogEntry[] = [
     description:
       'Custom internal business software engineered for retail, logistics, or service teams requiring real-time inventory locking, automated order invoicing, and exportable financial summaries.',
     leadTime: '2–3 weeks delivery · Team handover',
+    deliverableLabel: 'Client Portal Deployment Package & Admin Handbook',
+    deliverableUrl: 'https://yaratech.et/deliverables/yara-sw-02-portal',
     specs: [
       { label: 'Architecture', value: 'Responsive Web App + REST API + Ledger' },
       { label: 'Capabilities', value: 'Stock Locks, Invoicing & Role Permissions' },
@@ -86,11 +113,13 @@ const SEED_PRODUCTS: ProductCatalogEntry[] = [
   },
   {
     id: 'chrome-extension-build',
+    slug: 'custom-chrome-and-edge-extension-mv3',
     sku: 'YRA-EXT-01',
     name: 'Custom Chrome & Edge Extension (MV3)',
     category: 'Browser Extensions & Plugins',
     edition: 'Sprint 03',
     priceCents: 2800000, // ETB 28,000
+    regularPriceCents: 3200000,
     initialStock: 6,
     totalStock: 6,
     imageUrl: null,
@@ -98,6 +127,8 @@ const SEED_PRODUCTS: ProductCatalogEntry[] = [
     description:
       'Lightweight browser extension built on Manifest V3 featuring DOM automation content scripts, side-panel or popup workspace, encrypted local storage, OAuth login, and Web Store submission readiness.',
     leadTime: '10–14 days delivery · Store ready',
+    deliverableLabel: 'Signed MV3 Extension Zip & Chrome Web Store Manifest',
+    deliverableUrl: 'https://yaratech.et/deliverables/yara-ext-01-mv3',
     specs: [
       { label: 'Standard', value: 'Manifest V3 (Chrome, Edge, Brave, Firefox)' },
       { label: 'Components', value: 'Side Panel, Content Scripts & Service Worker' },
@@ -107,6 +138,7 @@ const SEED_PRODUCTS: ProductCatalogEntry[] = [
   },
   {
     id: 'ide-cms-plugin',
+    slug: 'vs-code-figma-or-cms-plugin',
     sku: 'YRA-EXT-02',
     name: 'VS Code, Figma or CMS Plugin',
     category: 'Browser Extensions & Plugins',
@@ -119,6 +151,8 @@ const SEED_PRODUCTS: ProductCatalogEntry[] = [
     description:
       'Targeted plugin development extending your engineering editor, design tool, or CMS with bespoke command palettes, live external API panels, automated linting, or custom storefront widgets.',
     leadTime: '7–10 days delivery · Full source code',
+    deliverableLabel: 'Compiled Plugin VSIX/Zip & Maintainer Guide',
+    deliverableUrl: 'https://yaratech.et/deliverables/yara-ext-02-plugin',
     specs: [
       { label: 'Supported Hosts', value: 'VS Code, Figma, WordPress, Shopify' },
       { label: 'Deliverables', value: 'Signed Extension Bundle + Source Repo' },
@@ -128,6 +162,7 @@ const SEED_PRODUCTS: ProductCatalogEntry[] = [
   },
   {
     id: 'payment-api-integration',
+    slug: 'payment-and-webhook-api-integration',
     sku: 'YRA-API-01',
     name: 'Payment & Webhook API Integration',
     category: 'APIs, Cloud & Integrations',
@@ -140,6 +175,8 @@ const SEED_PRODUCTS: ProductCatalogEntry[] = [
     description:
       'Production integration of online payment gateways (card tokenization, Telebirr, Chapa, or bank transfer callbacks) with cryptographic webhook verification, idempotency protection, and receipts.',
     leadTime: '7–10 days delivery · Sandbox verified',
+    deliverableLabel: 'Gateway SDK Wrapper & Webhook Postman Collection',
+    deliverableUrl: 'https://yaratech.et/deliverables/yara-api-01-gateway',
     specs: [
       { label: 'Gateways', value: 'Card Tokenization, Chapa, Telebirr & Webhooks' },
       { label: 'Reliability', value: 'Idempotency Keys & Signature Checks' },
@@ -149,11 +186,13 @@ const SEED_PRODUCTS: ProductCatalogEntry[] = [
   },
   {
     id: 'cloud-backend-architecture',
+    slug: 'scalable-backend-and-cloud-setup',
     sku: 'YRA-API-02',
     name: 'Scalable Backend & Cloud Setup',
     category: 'APIs, Cloud & Integrations',
     edition: 'Sprint 08',
     priceCents: 3800000, // ETB 38,000
+    regularPriceCents: 4200000,
     initialStock: 4,
     totalStock: 4,
     imageUrl: '/src/assets/images/product_educational_course_1796360626007.jpg',
@@ -161,6 +200,8 @@ const SEED_PRODUCTS: ProductCatalogEntry[] = [
     description:
       'Fault-tolerant backend API service featuring rate limiting, structured observability, automated encrypted database backups, Docker containerization, and zero-downtime cloud deployments.',
     leadTime: '10–14 days delivery · CI/CD included',
+    deliverableLabel: 'Docker Compose, Terraform & CI/CD Runbook Bundle',
+    deliverableUrl: 'https://yaratech.et/deliverables/yara-api-02-cloud',
     specs: [
       { label: 'Runtime', value: 'Node.js / TypeScript / Docker Containers' },
       { label: 'Infrastructure', value: 'TLS Routing, CI/CD & Scheduled Backups' },
@@ -170,6 +211,7 @@ const SEED_PRODUCTS: ProductCatalogEntry[] = [
   },
   {
     id: 'ai-rag-workflow-suite',
+    slug: 'custom-ai-assistant-and-workflow-automation',
     sku: 'YRA-AI-01',
     name: 'Custom AI Assistant & Workflow Automation',
     category: 'AI Systems & Automations',
@@ -182,6 +224,8 @@ const SEED_PRODUCTS: ProductCatalogEntry[] = [
     description:
       'Practical AI assistant grounded in your internal PDFs, manuals, and product catalog, paired with automated workflow triggers for customer support drafting, lead triage, and data extraction.',
     leadTime: '2 weeks delivery · Guardrailed prompts',
+    deliverableLabel: 'RAG Pipeline Config & Prompt Schema Pack',
+    deliverableUrl: 'https://yaratech.et/deliverables/yara-ai-01-rag',
     specs: [
       { label: 'AI Capabilities', value: 'Document Retrieval (RAG) + Structured JSON' },
       { label: 'Automations', value: 'Email, Webhook, Slack & Sheet Pipelines' },
@@ -191,6 +235,7 @@ const SEED_PRODUCTS: ProductCatalogEntry[] = [
   },
   {
     id: 'design-system-workspace',
+    slug: 'product-ui-ux-system-and-creative-kit',
     sku: 'YRA-UI-01',
     name: 'Product UI/UX System & Creative Kit',
     category: 'UI/UX & Productivity Systems',
@@ -203,6 +248,8 @@ const SEED_PRODUCTS: ProductCatalogEntry[] = [
     description:
       'Cohesive visual identity and reusable Figma component library built for web and mobile products, bundled with clickable prototypes, typography scales, and an organized Notion delivery workspace.',
     leadTime: '7–12 days delivery · Figma + Assets',
+    deliverableLabel: 'Figma Design System Tokens & Component Library',
+    deliverableUrl: 'https://yaratech.et/deliverables/yara-ui-01-kit',
     specs: [
       { label: 'Design System', value: 'Figma Tokens, Grids & 20+ Components' },
       { label: 'Deliverables', value: 'Interactive Prototype, Brand Kit & Notion Ops' },
@@ -212,6 +259,7 @@ const SEED_PRODUCTS: ProductCatalogEntry[] = [
   },
   {
     id: 'monthly-sla-retainer',
+    slug: 'monthly-engineering-retainer-and-sla',
     sku: 'YRA-SLA-01',
     name: 'Monthly Engineering Retainer & SLA',
     category: 'Maintenance & Retainers',
@@ -224,6 +272,8 @@ const SEED_PRODUCTS: ProductCatalogEntry[] = [
     description:
       'Dedicated monthly engineering allocation providing fast bug resolution, dependency and security upgrades, performance tuning, uptime checks, and direct developer consultation.',
     leadTime: 'Active immediately · Monthly slot',
+    deliverableLabel: 'Dedicated SLA Portal & Priority Onboarding Brief',
+    deliverableUrl: 'https://yaratech.et/deliverables/yara-sla-01-onboarding',
     specs: [
       { label: 'Allocation', value: '20 Priority Engineering Hours / Month' },
       { label: 'Response Time', value: 'Under 4 Business Hours SLA' },
@@ -245,6 +295,7 @@ function createInitialState(): InventoryLedgerState {
     products,
     reservations: [],
     orders: [],
+    sessionCoupons: {},
   };
 }
 
@@ -265,7 +316,6 @@ class InventoryStore {
         const raw = fs.readFileSync(LEDGER_FILE, 'utf-8');
         const parsed = JSON.parse(raw) as InventoryLedgerState;
         if (parsed && parsed.products && Array.isArray(parsed.reservations) && Array.isArray(parsed.orders)) {
-          // Merge seeded services and preserve persisted custom services/stock
           const base = createInitialState();
           for (const [id, persisted] of Object.entries(parsed.products)) {
             if (base.products[id]) {
@@ -278,17 +328,40 @@ class InventoryStore {
               if (typeof persisted.priceCents === 'number' && persisted.priceCents >= 50000) {
                 base.products[id].priceCents = persisted.priceCents;
               }
+              if (typeof persisted.regularPriceCents === 'number') {
+                base.products[id].regularPriceCents = persisted.regularPriceCents;
+              }
+              if (typeof persisted.name === 'string' && persisted.name.trim()) {
+                base.products[id].name = persisted.name;
+              }
+              if (typeof persisted.tagline === 'string' && persisted.tagline.trim()) {
+                base.products[id].tagline = persisted.tagline;
+              }
+              if (typeof persisted.description === 'string' && persisted.description.trim()) {
+                base.products[id].description = persisted.description;
+              }
             } else if (persisted && persisted.id && persisted.name && persisted.category) {
-              base.products[id] = persisted;
+              base.products[id] = {
+                ...persisted,
+                slug: persisted.slug || slugifyProductName(persisted.name),
+              };
             }
           }
           const now = Date.now();
-          const state: InventoryLedgerState = {
+          const orders = parsed.orders.map((o) => ({
+            ...o,
+            status: normalizeWooOrderStatus(o.status),
+            totals: {
+              ...o.totals,
+              discountCents: o.totals?.discountCents ?? 0,
+            },
+          }));
+          return {
             products: base.products,
             reservations: parsed.reservations.filter((r) => r.expiresAt > now && r.qty > 0),
-            orders: parsed.orders,
+            orders,
+            sessionCoupons: parsed.sessionCoupons && typeof parsed.sessionCoupons === 'object' ? parsed.sessionCoupons : {},
           };
-          return state;
         }
       }
     } catch {
@@ -316,7 +389,6 @@ class InventoryStore {
     this.reaperInterval = setInterval(() => {
       const now = Date.now();
       const { expiredCount } = reapExpiredReservations(this.state, now);
-      // Clean up expired payment tokens
       for (const [tokenId, tok] of this.paymentTokens.entries()) {
         if (tok.expiresAt <= now) {
           this.paymentTokens.delete(tokenId);
@@ -345,6 +417,52 @@ class InventoryStore {
     };
   }
 
+  public queryStoreProducts(
+    sessionId: string,
+    filters: {
+      category?: 'All' | ProductCategory;
+      search?: string;
+      minPriceCents?: number;
+      maxPriceCents?: number;
+      inStockOnly?: boolean;
+      orderby?: WooSortOption;
+    }
+  ): {
+    products: ProductPublicView[];
+    categoryCounts: Record<string, number>;
+    snapshot: CatalogSnapshotResponse;
+  } {
+    const snapshot = this.getSnapshot(sessionId);
+    const categoryCounts: Record<string, number> = { All: snapshot.products.length };
+    for (const cat of ALL_CATEGORIES) {
+      categoryCounts[cat] = snapshot.products.filter((p) => p.category === cat).length;
+    }
+    const products = queryAndSortProducts(snapshot.products, filters);
+    return { products, categoryCounts, snapshot };
+  }
+
+  public getProductBySlugOrId(
+    sessionId: string,
+    slugOrId: string
+  ): { product: ProductPublicView; related: ProductPublicView[] } | null {
+    const snapshot = this.getSnapshot(sessionId);
+    const key = slugOrId.trim().toLowerCase();
+    const product = snapshot.products.find(
+      (p) => p.id.toLowerCase() === key || p.slug.toLowerCase() === key
+    );
+    if (!product) return null;
+    const sameCategory = snapshot.products.filter(
+      (p) => p.id !== product.id && p.category === product.category
+    );
+    const otherProducts = snapshot.products.filter(
+      (p) => p.id !== product.id && p.category !== product.category
+    );
+    return {
+      product,
+      related: [...sameCategory, ...otherProducts].slice(0, 3),
+    };
+  }
+
   public reserveItem(sessionId: string, productId: string, desiredQty: number) {
     const now = Date.now();
     const result = reserveProductForSession(this.state, sessionId, productId, desiredQty, now);
@@ -356,6 +474,42 @@ class InventoryStore {
       result,
       snapshot: this.getSnapshot(sessionId),
     };
+  }
+
+  public applyCoupon(
+    sessionId: string,
+    code: string
+  ): { ok: true; message: string; snapshot: CatalogSnapshotResponse } | { ok: false; message: string; snapshot: CatalogSnapshotResponse } {
+    const snapshot = this.getSnapshot(sessionId);
+    if (snapshot.cart.items.length === 0) {
+      return {
+        ok: false,
+        message: 'Add a service to your cart before applying a coupon code.',
+        snapshot,
+      };
+    }
+    const validated = validateCouponCode(code, snapshot.cart.totals.subtotalCents);
+    if (!validated.ok) {
+      return { ok: false, message: validated.message, snapshot };
+    }
+    if (!this.state.sessionCoupons) {
+      this.state.sessionCoupons = {};
+    }
+    this.state.sessionCoupons[sessionId] = validated.coupon.code;
+    this.persistState();
+    return {
+      ok: true,
+      message: `Coupon "${validated.coupon.code}" applied (${validated.coupon.description}).`,
+      snapshot: this.getSnapshot(sessionId),
+    };
+  }
+
+  public removeCoupon(sessionId: string): CatalogSnapshotResponse {
+    if (this.state.sessionCoupons && this.state.sessionCoupons[sessionId]) {
+      delete this.state.sessionCoupons[sessionId];
+      this.persistState();
+    }
+    return this.getSnapshot(sessionId);
   }
 
   public clearCart(sessionId: string): CatalogSnapshotResponse {
@@ -426,7 +580,6 @@ class InventoryStore {
       };
     }
 
-    // Check idempotent replay before consuming payment token
     const replayOrder = this.state.orders.find((o) => o.idempotencyKey === idempotencyKey);
     if (replayOrder) {
       return {
@@ -443,7 +596,7 @@ class InventoryStore {
         ok: false,
         status: 400,
         code: 'INVALID_SHIPPING',
-        message: 'Please correct the highlighted shipping fields.',
+        message: 'Please correct the highlighted billing fields.',
         fieldErrors: shippingErrors,
       };
     }
@@ -471,10 +624,12 @@ class InventoryStore {
     const sanitizedShipping: ShippingDetails = {
       fullName: shipping.fullName!.trim(),
       email: shipping.email!.trim(),
+      company: shipping.company?.trim() || undefined,
       addressLine1: shipping.addressLine1!.trim(),
       city: shipping.city!.trim(),
       postalCode: shipping.postalCode!.trim(),
       country: shipping.country!.trim(),
+      orderNotes: shipping.orderNotes?.trim() || undefined,
     };
 
     const orderNum = 1040 + this.state.orders.length + 1;
@@ -498,6 +653,19 @@ class InventoryStore {
       };
     }
 
+    if (sanitizedShipping.orderNotes) {
+      commit.order.orderNotes = [
+        {
+          id: `note_${now.toString(36)}_client`,
+          author: sanitizedShipping.fullName,
+          note: `Customer order note: ${sanitizedShipping.orderNotes}`,
+          customerVisible: true,
+          createdAt: now,
+        },
+        ...(commit.order.orderNotes ?? []),
+      ];
+    }
+
     token.used = true;
     if (customerEmail) {
       commit.order.customerEmail = customerEmail.toLowerCase();
@@ -512,6 +680,108 @@ class InventoryStore {
       status: 201,
       order: commit.order,
       snapshot: this.getSnapshot(sessionId),
+    };
+  }
+
+  public updateOrderAdmin(params: {
+    orderId: string;
+    status?: WooOrderStatus;
+    note?: string;
+    deliverableUrl?: string;
+    deliverableLabel?: string;
+    authorName: string;
+    sessionId: string;
+  }): { ok: true; order: OrderRecord; snapshot: CatalogSnapshotResponse } | { ok: false; message: string } {
+    const outcome = transitionWooOrderStatus(this.state, {
+      orderId: params.orderId,
+      nextStatus: params.status,
+      note: params.note,
+      customerVisible: true,
+      authorName: params.authorName,
+      deliverableUrl: params.deliverableUrl,
+      deliverableLabel: params.deliverableLabel,
+      now: Date.now(),
+    });
+    if (!outcome.ok) {
+      return outcome;
+    }
+    this.persistState();
+    if (outcome.stockRestored) {
+      this.broadcastCatalogUpdate('inventory:updated');
+    }
+    return {
+      ok: true,
+      order: outcome.order,
+      snapshot: this.getSnapshot(params.sessionId),
+    };
+  }
+
+  public getCustomerDownloads(email: string): WooDownloadItem[] {
+    const orders = this.getOrdersForCustomer(email);
+    const items: WooDownloadItem[] = [];
+    for (const order of orders) {
+      const status = normalizeWooOrderStatus(order.status);
+      if (status !== 'completed') continue;
+      for (const item of order.items) {
+        if (item.deliverableUrl) {
+          items.push({
+            id: `dl_${order.orderId}_${item.productId}`,
+            source: 'order',
+            title: item.deliverableLabel || `${item.name} Deliverable`,
+            url: item.deliverableUrl,
+            orderId: order.orderId,
+            productName: item.name,
+            grantedAt: order.updatedAt ?? order.createdAt,
+          });
+        }
+      }
+    }
+    return items;
+  }
+
+  public getWooAnalyticsSummary(sessionId: string = 'admin-session'): WooAnalyticsSummary {
+    const snapshot = this.getSnapshot(sessionId);
+    const orders = this.getAllOrders();
+
+    let grossSalesCents = 0;
+    let netSalesCents = 0;
+    let processingOrders = 0;
+    let completedOrders = 0;
+    let onHoldOrders = 0;
+    let cancelledOrRefundedOrders = 0;
+
+    for (const order of orders) {
+      const st = normalizeWooOrderStatus(order.status);
+      grossSalesCents += order.totals.totalCents;
+      if (st === 'cancelled' || st === 'refunded') {
+        cancelledOrRefundedOrders += 1;
+      } else {
+        netSalesCents += order.totals.totalCents;
+      }
+      if (st === 'processing' || st === 'pending') processingOrders += 1;
+      else if (st === 'completed') completedOrders += 1;
+      else if (st === 'on-hold') onHoldOrders += 1;
+    }
+
+    const activeOrdersCount = orders.length - cancelledOrRefundedOrders;
+    const categoryCounts = {} as Record<ProductCategory, number>;
+    for (const cat of ALL_CATEGORIES) {
+      categoryCounts[cat] = snapshot.products.filter((p) => p.category === cat).length;
+    }
+
+    return {
+      grossSalesCents,
+      netSalesCents,
+      totalOrders: orders.length,
+      processingOrders,
+      completedOrders,
+      onHoldOrders,
+      cancelledOrRefundedOrders,
+      averageOrderValueCents:
+        activeOrdersCount > 0 ? Math.round(netSalesCents / activeOrdersCount) : 0,
+      openSlots: snapshot.products.reduce((s, p) => s + p.availableStock, 0),
+      totalServices: snapshot.products.length,
+      categoryCounts,
     };
   }
 
@@ -567,19 +837,31 @@ class InventoryStore {
     ) {
       return { ok: false, message: 'A service or product with that SKU already exists.' };
     }
-    this.state.products[entry.id] = entry;
+    this.state.products[entry.id] = {
+      ...entry,
+      slug: entry.slug || slugifyProductName(entry.name),
+    };
     this.persistState();
     this.broadcastCatalogUpdate('inventory:updated');
     return {
       ok: true,
-      product: entry,
+      product: this.state.products[entry.id],
       snapshot: this.getSnapshot(sessionId),
     };
   }
 
   public updateServiceListing(
     productId: string,
-    patch: { priceCents?: number; totalStock?: number },
+    patch: {
+      priceCents?: number;
+      regularPriceCents?: number;
+      totalStock?: number;
+      name?: string;
+      tagline?: string;
+      leadTime?: string;
+      deliverableUrl?: string;
+      deliverableLabel?: string;
+    },
     sessionId: string
   ): { ok: true; snapshot: CatalogSnapshotResponse } | { ok: false; message: string } {
     const product = this.state.products[productId];
@@ -589,8 +871,31 @@ class InventoryStore {
     if (typeof patch.priceCents === 'number' && Number.isFinite(patch.priceCents) && patch.priceCents >= 50000) {
       product.priceCents = Math.round(patch.priceCents);
     }
+    if (
+      typeof patch.regularPriceCents === 'number' &&
+      Number.isFinite(patch.regularPriceCents) &&
+      patch.regularPriceCents >= product.priceCents
+    ) {
+      product.regularPriceCents = Math.round(patch.regularPriceCents);
+    }
     if (typeof patch.totalStock === 'number' && Number.isInteger(patch.totalStock) && patch.totalStock >= 0 && patch.totalStock <= 99) {
       product.totalStock = patch.totalStock;
+    }
+    if (typeof patch.name === 'string' && patch.name.trim().length >= 3) {
+      product.name = patch.name.trim();
+      product.slug = slugifyProductName(product.name);
+    }
+    if (typeof patch.tagline === 'string' && patch.tagline.trim().length >= 6) {
+      product.tagline = patch.tagline.trim();
+    }
+    if (typeof patch.leadTime === 'string' && patch.leadTime.trim()) {
+      product.leadTime = patch.leadTime.trim();
+    }
+    if (typeof patch.deliverableUrl === 'string' && patch.deliverableUrl.trim()) {
+      product.deliverableUrl = patch.deliverableUrl.trim();
+    }
+    if (typeof patch.deliverableLabel === 'string' && patch.deliverableLabel.trim()) {
+      product.deliverableLabel = patch.deliverableLabel.trim();
     }
     this.persistState();
     this.broadcastCatalogUpdate('inventory:updated');

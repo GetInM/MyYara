@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Clock, Minus, Plus, ShieldCheck, ShoppingBag, Trash2, X } from 'lucide-react';
+import { Clock, Minus, Plus, ShieldCheck, ShoppingCart, Trash2, X } from 'lucide-react';
 import { formatCurrency } from '../lib/inventory';
 import type { CartLineItem, CartTotals } from '../lib/types';
 
@@ -12,6 +12,7 @@ interface CartDrawerProps {
   onClose: () => void;
   onUpdateQty: (productId: string, nextQty: number) => Promise<{ ok: boolean; message?: string }>;
   onClearCart: () => Promise<void>;
+  onViewCartPage: () => void;
   onProceedToCheckout: () => void;
 }
 
@@ -30,6 +31,7 @@ export function CartDrawer({
   onClose,
   onUpdateQty,
   onClearCart,
+  onViewCartPage,
   onProceedToCheckout,
 }: CartDrawerProps) {
   const [cartWarning, setCartWarning] = useState<string | null>(null);
@@ -58,7 +60,6 @@ export function CartDrawer({
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end">
-      {/* Backdrop */}
       <div
         className="fixed inset-0 bg-zinc-950/40 backdrop-blur-[2px]"
         aria-hidden="true"
@@ -68,18 +69,17 @@ export function CartDrawer({
       <aside
         role="dialog"
         aria-modal="true"
-        aria-label="Service Booking Bag"
+        aria-label="Shopping Cart"
         className="relative z-10 w-full max-w-md bg-white h-full border-l border-zinc-200 shadow-2xl flex flex-col"
       >
-        {/* Header */}
         <div className="px-6 py-5 border-b border-zinc-200 flex items-center justify-between gap-4">
           <div className="space-y-1">
-            <h2 className="text-lg font-bold text-zinc-950">Service Booking Bag</h2>
+            <h2 className="text-lg font-bold text-[#002B6B]">Cart</h2>
             {items.length > 0 && (
               <p className="inline-flex items-center gap-1.5 text-xs text-slate-600 tabular-nums">
                 <Clock className="w-3.5 h-3.5 text-[#003B8E]" aria-hidden="true" />
                 <span>
-                  Sprint slot held for{' '}
+                  Slot reservation held for{' '}
                   <strong className="font-mono font-semibold text-[#003B8E]">
                     {formatCountdown(remainingHoldSeconds)}
                   </strong>
@@ -91,14 +91,13 @@ export function CartDrawer({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close booking bag"
+            aria-label="Close cart drawer"
             className="w-10 h-10 flex items-center justify-center rounded-lg border border-zinc-200 text-zinc-700 hover:bg-zinc-100 hover:text-zinc-950 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066CC]"
           >
             <X className="w-5 h-5" aria-hidden="true" />
           </button>
         </div>
 
-        {/* Body */}
         <div className="flex-1 overflow-y-auto px-6 py-5 space-y-4">
           {cartWarning && (
             <div
@@ -112,12 +111,12 @@ export function CartDrawer({
           {items.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center py-12 space-y-4">
               <div className="w-12 h-12 rounded-xl bg-zinc-100 flex items-center justify-center text-zinc-500">
-                <ShoppingBag className="w-6 h-6 stroke-[1.5]" aria-hidden="true" />
+                <ShoppingCart className="w-6 h-6 stroke-[1.5]" aria-hidden="true" />
               </div>
               <div className="space-y-1 max-w-xs">
-                <p className="text-base font-semibold text-zinc-950">No services reserved</p>
+                <p className="text-base font-semibold text-zinc-950">Your cart is currently empty</p>
                 <p className="text-sm text-zinc-600">
-                  Booking a service reserves an engineering sprint slot exclusively for your session for 10 minutes.
+                  Adding a service reserves an engineering sprint slot for 10 minutes.
                 </p>
               </div>
               <button
@@ -125,7 +124,7 @@ export function CartDrawer({
                 onClick={onClose}
                 className="min-h-[42px] px-5 py-2 text-sm font-medium text-white bg-[#003B8E] hover:bg-[#002B6B] rounded-lg transition-colors cursor-pointer"
               >
-                Explore Services
+                Return to Shop
               </button>
             </div>
           ) : (
@@ -141,7 +140,7 @@ export function CartDrawer({
                         <p className="text-xs font-mono text-zinc-500">{item.sku}</p>
                         <h3 className="text-sm font-semibold text-zinc-950 truncate">{item.name}</h3>
                         <p className="text-xs text-zinc-500 tabular-nums">
-                          {formatCurrency(item.priceCents)} / slot
+                          {formatCurrency(item.priceCents)} × {item.qty}
                         </p>
                       </div>
                       <span className="font-mono tabular-nums text-sm font-semibold text-zinc-950 shrink-0">
@@ -156,7 +155,7 @@ export function CartDrawer({
                             type="button"
                             disabled={busy}
                             onClick={() => handleStep(item.productId, item.qty - 1)}
-                            aria-label={`Decrease slots for ${item.name}`}
+                            aria-label={`Decrease quantity for ${item.name}`}
                             className="w-9 h-9 flex items-center justify-center text-zinc-700 hover:bg-zinc-100 rounded-l-lg cursor-pointer disabled:opacity-40"
                           >
                             <Minus className="w-3.5 h-3.5" aria-hidden="true" />
@@ -171,29 +170,23 @@ export function CartDrawer({
                             type="button"
                             disabled={busy || atStockCap}
                             onClick={() => handleStep(item.productId, item.qty + 1)}
-                            aria-label={`Increase slots for ${item.name}`}
+                            aria-label={`Increase quantity for ${item.name}`}
                             className="w-9 h-9 flex items-center justify-center text-zinc-700 hover:bg-zinc-100 rounded-r-lg cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
                           >
                             <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
                         </div>
 
-                        {atStockCap ? (
-                          <span className="text-xs text-[#C2410C] font-medium">
-                            Slot limit reached
-                          </span>
-                        ) : (
-                          <span className="text-xs text-zinc-500 tabular-nums">
-                            {item.availableAfterCurrent} more slots open
-                          </span>
-                        )}
+                        <span className="text-xs text-zinc-500 tabular-nums">
+                          {atStockCap ? 'Max slots held' : `${item.availableAfterCurrent} more open`}
+                        </span>
                       </div>
 
                       <button
                         type="button"
                         disabled={busy}
                         onClick={() => handleStep(item.productId, 0)}
-                        aria-label={`Remove ${item.name} from bag`}
+                        aria-label={`Remove ${item.name} from cart`}
                         className="inline-flex items-center gap-1 text-xs font-medium text-zinc-500 hover:text-red-700 px-2 py-1.5 rounded-md hover:bg-red-50 transition-colors cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -207,7 +200,6 @@ export function CartDrawer({
           )}
         </div>
 
-        {/* Footer */}
         {items.length > 0 && totals && (
           <div className="border-t border-zinc-200 bg-[#f8f9fa] px-6 py-5 space-y-4">
             <div className="space-y-2 text-sm">
@@ -217,6 +209,14 @@ export function CartDrawer({
                   {formatCurrency(totals.subtotalCents)}
                 </span>
               </div>
+              {totals.discountCents > 0 && (
+                <div className="flex items-center justify-between text-emerald-700 font-medium">
+                  <span>Coupon ({totals.couponCode})</span>
+                  <span className="font-mono tabular-nums">
+                    -{formatCurrency(totals.discountCents)}
+                  </span>
+                </div>
+              )}
               <div className="flex items-center justify-between text-zinc-600">
                 <span>Onboarding &amp; Setup</span>
                 <span className="font-mono tabular-nums text-zinc-900">
@@ -237,26 +237,40 @@ export function CartDrawer({
               </div>
             </div>
 
-            <div className="space-y-2">
-              <button
-                type="button"
-                onClick={onProceedToCheckout}
-                className="w-full min-h-[44px] px-5 py-2.5 text-sm font-medium text-white bg-[#003B8E] hover:bg-[#002B6B] rounded-lg transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066CC] focus-visible:ring-offset-2"
-              >
-                Proceed to Secure Booking
-              </button>
+            <div className="space-y-2.5">
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  data-testid="drawer-view-cart-btn"
+                  onClick={() => {
+                    onClose();
+                    onViewCartPage();
+                  }}
+                  className="min-h-[42px] px-4 py-2 text-sm font-medium text-[#003B8E] bg-white border border-slate-300 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer"
+                >
+                  View Cart
+                </button>
+                <button
+                  type="button"
+                  data-testid="drawer-checkout-btn"
+                  onClick={onProceedToCheckout}
+                  className="min-h-[42px] px-4 py-2 text-sm font-medium text-white bg-[#003B8E] hover:bg-[#002B6B] rounded-lg transition-colors cursor-pointer"
+                >
+                  Checkout
+                </button>
+              </div>
 
               <div className="flex items-center justify-between pt-1">
                 <span className="inline-flex items-center gap-1.5 text-xs text-slate-500">
                   <ShieldCheck className="w-3.5 h-3.5 text-[#EA580C]" aria-hidden="true" />
-                  <span>Tokenized checkout · No double-booking</span>
+                  <span>Tokenized WooCommerce Store API</span>
                 </span>
                 <button
                   type="button"
                   onClick={onClearCart}
                   className="text-xs font-medium text-zinc-500 hover:text-zinc-900 underline underline-offset-2 cursor-pointer"
                 >
-                  Release all slots
+                  Empty cart
                 </button>
               </div>
             </div>

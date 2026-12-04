@@ -20,7 +20,13 @@ import {
   SlidingWindowRateLimiter,
   type ConversationStatus,
 } from './src/lib/messaging';
-import type { ProductCatalogEntry, ProductCategory } from './src/lib/types';
+import type {
+  ProductCatalogEntry,
+  ProductCategory,
+  WooDownloadItem,
+  WooOrderStatus,
+  WooSortOption,
+} from './src/lib/types';
 
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
@@ -130,6 +136,42 @@ function requireAdmin(
   return user;
 }
 
+function rejectActiveRole(
+  req: express.Request,
+  res: express.Response,
+  blockedRole: 'admin' | 'customer',
+  message: string
+): boolean {
+  const user = getAuthenticatedUser(req);
+  if (user && user.role === blockedRole) {
+    res.status(403).json({ code: 'FORBIDDEN', message });
+    return true;
+  }
+  return false;
+}
+
+function requireFullAccount(
+  req: express.Request,
+  res: express.Response
+): PublicUser | null {
+  const user = getAuthenticatedUser(req);
+  if (!user) {
+    res.status(401).json({
+      code: 'UNAUTHORIZED',
+      message: 'Please sign in as a Customer or Admin first.',
+    });
+    return null;
+  }
+  if (user.role === 'customer' && user.isGuest) {
+    res.status(403).json({
+      code: 'FORBIDDEN',
+      message: 'Guests can message admin without logging in, but must sign in or sign up as a Customer to access catalog, bookings, and checkout.',
+    });
+    return null;
+  }
+  return user;
+}
+
 function getSessionId(req: express.Request): string {
   const headerVal = req.header('x-session-id');
   const queryVal = typeof req.query.sessionId === 'string' ? req.query.sessionId : '';
@@ -163,11 +205,15 @@ async function startServer() {
   });
 
   app.get('/api/catalog', (req, res) => {
+    const account = requireFullAccount(req, res);
+    if (!account) return;
     const sessionId = getSessionId(req);
     res.json(inventoryStore.getSnapshot(sessionId));
   });
 
   app.get('/api/inventory/stream', (req, res) => {
+    const account = requireFullAccount(req, res);
+    if (!account) return;
     const sessionId = getSessionId(req);
 
     res.setHeader('Content-Type', 'text/event-stream');
@@ -193,6 +239,8 @@ async function startServer() {
   });
 
   app.put('/api/cart/items/:productId', (req, res) => {
+    const account = requireFullAccount(req, res);
+    if (!account) return;
     const sessionId = getSessionId(req);
     const { productId } = req.params;
     const rawQty = req.body?.qty;
@@ -225,12 +273,16 @@ async function startServer() {
   });
 
   app.delete('/api/cart', (req, res) => {
+    const account = requireFullAccount(req, res);
+    if (!account) return;
     const sessionId = getSessionId(req);
     const snapshot = inventoryStore.clearCart(sessionId);
     res.json({ ok: true, snapshot });
   });
 
   app.post('/api/payments/tokenize', (req, res) => {
+    const account = requireFullAccount(req, res);
+    if (!account) return;
     const sessionId = getSessionId(req);
     const { cardholderName, cardNumber, expMonth, expYear, cvc } = req.body ?? {};
     const result = inventoryStore.tokenizePayment(sessionId, {
@@ -254,8 +306,9 @@ async function startServer() {
   });
 
   app.post('/api/checkout', (req, res) => {
+    const authUser = requireFullAccount(req, res);
+    if (!authUser) return;
     const sessionId = getSessionId(req);
-    const authUser = getAuthenticatedUser(req);
     const { paymentToken, idempotencyKey, shipping } = req.body ?? {};
 
     const result = inventoryStore.processCheckout({
@@ -263,7 +316,7 @@ async function startServer() {
       paymentToken: typeof paymentToken === 'string' ? paymentToken : '',
       idempotencyKey: typeof idempotencyKey === 'string' ? idempotencyKey : '',
       shipping: shipping && typeof shipping === 'object' ? shipping : {},
-      customerEmail: authUser?.role === 'customer' ? authUser.email : undefined,
+      customerEmail: authUser.role === 'customer' ? authUser.email : undefined,
     });
 
     if (!result.ok) {
@@ -284,11 +337,162 @@ async function startServer() {
   });
 
   app.get('/api/orders', (req, res) => {
+    const account = requireFullAccount(req, res);
+    if (!account) return;
     const sessionId = getSessionId(req);
     res.json(inventoryStore.getOrdersForSession(sessionId));
   });
 
+  // ============================================================================
+  // WooCommerce Store API Routes (/api/store/*)
+  // ============================================================================
+  app.get('/api/store/products', (req, res) => {
+    const account = requireFullAccount(req, res);
+    if (!account) return;
+    const sessionId = getSessionId(req);
+    const category =
+      typeof req.query.category === 'string' && req.query.category.trim()
+        ? (req.query.category.trim() as 'All' | ProductCategory)
+        : 'All';
+    const search = typeof req.query.search === 'string' ? req.query.search : '';
+    const minPriceCents =
+      typeof req.query.minPrice === 'string' && req.query.minPrice.trim()
+        ? Math.round(Number(req.query.minPrice) * 100)
+        : undefined;
+    const maxPriceCents =
+      typeof req.query.maxPrice === 'string' && req.query.maxPrice.trim()
+        ? Math.round(Number(req.query.maxPrice) * 100)
+        : undefined;
+    const inStockOnly = req.query.stockStatus === 'instock';
+    const orderby = (
+      typeof req.query.orderby === 'string' ? req.query.orderby : 'menu_order'
+    ) as WooSortOption;
+
+    const outcome = inventoryStore.queryStoreProducts(sessionId, {
+      category,
+      search,
+      minPriceCents: Number.isFinite(minPriceCents) ? minPriceCents : undefined,
+      maxPriceCents: Number.isFinite(maxPriceCents) ? maxPriceCents : undefined,
+      inStockOnly,
+      orderby,
+    });
+    res.json({ ok: true, ...outcome });
+  });
+
+  app.get('/api/store/products/:slugOrId', (req, res) => {
+    const account = requireFullAccount(req, res);
+    if (!account) return;
+    const sessionId = getSessionId(req);
+    const found = inventoryStore.getProductBySlugOrId(sessionId, req.params.slugOrId);
+    if (!found) {
+      res.status(404).json({ code: 'PRODUCT_NOT_FOUND', message: 'Service product not found.' });
+      return;
+    }
+    res.json({ ok: true, ...found });
+  });
+
+  app.get('/api/store/cart', (req, res) => {
+    const account = requireFullAccount(req, res);
+    if (!account) return;
+    const sessionId = getSessionId(req);
+    const snapshot = inventoryStore.getSnapshot(sessionId);
+    res.json({ ok: true, cart: snapshot.cart, snapshot });
+  });
+
+  app.post('/api/store/cart/add-item', (req, res) => {
+    const account = requireFullAccount(req, res);
+    if (!account) return;
+    const sessionId = getSessionId(req);
+    const productId = typeof req.body?.productId === 'string' ? req.body.productId.trim() : '';
+    const qty = typeof req.body?.quantity === 'number' ? req.body.quantity : req.body?.qty;
+    if (!productId || typeof qty !== 'number' || !Number.isInteger(qty)) {
+      res.status(400).json({ code: 'INVALID_REQUEST', message: 'Valid productId and integer quantity are required.' });
+      return;
+    }
+    const { result, snapshot } = inventoryStore.reserveItem(sessionId, productId, qty);
+    if (!result.ok) {
+      const status = result.code === 'PRODUCT_NOT_FOUND' ? 404 : result.code === 'INSUFFICIENT_STOCK' ? 409 : 400;
+      res.status(status).json({
+        code: result.code,
+        message: result.message,
+        maxAllowedForSession: result.maxAllowedForSession,
+        snapshot,
+      });
+      return;
+    }
+    const product = snapshot.products.find((p) => p.id === productId);
+    res.json({
+      ok: true,
+      qty: result.qty,
+      notice: product
+        ? {
+            id: `notice_${Date.now()}`,
+            type: 'success',
+            text: `"${product.name}" reserved in your cart (${result.qty} ${result.qty === 1 ? 'slot' : 'slots'}).`,
+            actionLabel: 'View cart',
+            actionTarget: 'cart',
+          }
+        : undefined,
+      snapshot,
+    });
+  });
+
+  app.post('/api/store/cart/apply-coupon', (req, res) => {
+    const account = requireFullAccount(req, res);
+    if (!account) return;
+    const sessionId = getSessionId(req);
+    const code = typeof req.body?.code === 'string' ? req.body.code : '';
+    const outcome = inventoryStore.applyCoupon(sessionId, code);
+    if (!outcome.ok) {
+      res.status(400).json({ code: 'INVALID_COUPON', message: outcome.message, snapshot: outcome.snapshot });
+      return;
+    }
+    res.json({ ok: true, message: outcome.message, snapshot: outcome.snapshot });
+  });
+
+  app.delete('/api/store/cart/remove-coupon', (req, res) => {
+    const account = requireFullAccount(req, res);
+    if (!account) return;
+    const sessionId = getSessionId(req);
+    const snapshot = inventoryStore.removeCoupon(sessionId);
+    res.json({ ok: true, message: 'Coupon removed.', snapshot });
+  });
+
+  app.post('/api/store/checkout', (req, res) => {
+    const authUser = requireFullAccount(req, res);
+    if (!authUser) return;
+    const sessionId = getSessionId(req);
+    const { paymentToken, idempotencyKey, billing, shipping } = req.body ?? {};
+    const resolvedBilling = billing && typeof billing === 'object' ? billing : shipping;
+
+    const result = inventoryStore.processCheckout({
+      sessionId,
+      paymentToken: typeof paymentToken === 'string' ? paymentToken : '',
+      idempotencyKey: typeof idempotencyKey === 'string' ? idempotencyKey : '',
+      shipping: resolvedBilling && typeof resolvedBilling === 'object' ? resolvedBilling : {},
+      customerEmail: authUser.role === 'customer' ? authUser.email : undefined,
+    });
+
+    if (!result.ok) {
+      res.status(result.status).json({
+        code: result.code,
+        message: result.message,
+        fieldErrors: result.fieldErrors,
+        snapshot: inventoryStore.getSnapshot(sessionId),
+      });
+      return;
+    }
+
+    res.status(result.status).json({
+      ok: true,
+      order: result.order,
+      snapshot: result.snapshot,
+    });
+  });
+
   app.post('/api/contact', (req, res) => {
+    const customer = requireCustomer(req, res);
+    if (!customer) return;
     const {
       name,
       email,
@@ -299,6 +503,13 @@ async function startServer() {
       serviceName,
       askingPriceEtb,
     } = req.body ?? {};
+    if (typeof email === 'string' && authStore.isReservedAdminEmail(email)) {
+      res.status(403).json({
+        code: 'FORBIDDEN',
+        message: 'Administrator email addresses cannot submit customer inquiries.',
+      });
+      return;
+    }
     const errors = validateContactInquiry({ name, email, topic, message });
     if (Object.keys(errors).length > 0) {
       res.status(400).json({
@@ -333,6 +544,16 @@ async function startServer() {
   // Customer Auth, Magic Link, Email Verification, Password Reset & Guest Chat
   // ============================================================================
   app.post('/api/auth/signup', async (req, res) => {
+    if (
+      rejectActiveRole(
+        req,
+        res,
+        'admin',
+        'Signed-in administrators cannot sign up as a customer.'
+      )
+    ) {
+      return;
+    }
     const rate = authRateLimiter.check(`auth:${getClientIp(req)}`);
     if (!rate.allowed) {
       res.status(429).json({ message: 'Too many requests. Please try again in a minute.' });
@@ -356,6 +577,16 @@ async function startServer() {
   });
 
   app.post('/api/auth/login', (req, res) => {
+    if (
+      rejectActiveRole(
+        req,
+        res,
+        'admin',
+        'Signed-in administrators cannot sign in as a customer.'
+      )
+    ) {
+      return;
+    }
     const rate = authRateLimiter.check(`auth:${getClientIp(req)}`);
     if (!rate.allowed) {
       res.status(429).json({ message: 'Too many sign-in attempts. Wait a moment and try again.' });
@@ -375,6 +606,16 @@ async function startServer() {
   });
 
   app.post('/api/auth/guest', (req, res) => {
+    if (
+      rejectActiveRole(
+        req,
+        res,
+        'admin',
+        'Signed-in administrators cannot start a customer guest chat.'
+      )
+    ) {
+      return;
+    }
     const rate = authRateLimiter.check(`auth:${getClientIp(req)}`);
     if (!rate.allowed) {
       res.status(429).json({ message: 'Too many guest chat requests. Please wait a minute.' });
@@ -395,6 +636,16 @@ async function startServer() {
   });
 
   app.post('/api/auth/magic-link', async (req, res) => {
+    if (
+      rejectActiveRole(
+        req,
+        res,
+        'admin',
+        'Signed-in administrators cannot use customer magic-link sign-in.'
+      )
+    ) {
+      return;
+    }
     const rate = authRateLimiter.check(`magic:${getClientIp(req)}`);
     if (!rate.allowed) {
       res.status(429).json({ message: 'Too many magic link requests. Please wait a minute.' });
@@ -413,6 +664,16 @@ async function startServer() {
   });
 
   app.post('/api/auth/magic-link/redeem', (req, res) => {
+    if (
+      rejectActiveRole(
+        req,
+        res,
+        'admin',
+        'Signed-in administrators cannot redeem customer magic links.'
+      )
+    ) {
+      return;
+    }
     const outcome = authStore.redeemMagicLink(String(req.body?.token ?? ''));
     if (!outcome.ok) {
       res.status(outcome.status).json({ message: outcome.message });
@@ -511,10 +772,36 @@ async function startServer() {
     );
     const conversations = messagingStore.listConversationsForCustomer(customer.id);
     const notifications = messagingStore.listNotifications('customer', customer.id);
+
+    const downloads: WooDownloadItem[] = customer.isGuest
+      ? []
+      : [...inventoryStore.getCustomerDownloads(customer.email)];
+
+    if (!customer.isGuest) {
+      for (const item of conversations) {
+        const thread = messagingStore.getThreadForCustomer(item.conversation.id, customer.id);
+        if (!thread) continue;
+        for (const msg of thread.messages) {
+          if (msg.privateDownload?.url) {
+            downloads.push({
+              id: `dl_msg_${msg.id}`,
+              source: 'conversation',
+              title: msg.privateDownload.title || 'Admin Deliverable',
+              url: msg.privateDownload.url,
+              note: msg.privateDownload.note,
+              grantedAt: msg.createdAt,
+            });
+          }
+        }
+      }
+      downloads.sort((a, b) => b.grantedAt - a.grantedAt);
+    }
+
     res.json({
       ok: true,
       customer,
       bookings,
+      downloads,
       inquiries,
       conversations,
       unreadMessages: messagingStore.getCustomerUnreadTotal(customer.id),
@@ -747,6 +1034,16 @@ async function startServer() {
   });
 
   app.post('/api/admin/claim', (req, res) => {
+    if (
+      rejectActiveRole(
+        req,
+        res,
+        'customer',
+        'Customer accounts cannot claim administrator access.'
+      )
+    ) {
+      return;
+    }
     const { fullName, email, password } = req.body ?? {};
     const outcome = authStore.claimAdmin({ fullName, email, password });
     if (!outcome.ok) {
@@ -761,6 +1058,16 @@ async function startServer() {
   });
 
   app.post('/api/admin/login', (req, res) => {
+    if (
+      rejectActiveRole(
+        req,
+        res,
+        'customer',
+        'Customer accounts cannot sign in to the Admin portal.'
+      )
+    ) {
+      return;
+    }
     const rate = authRateLimiter.check(`admlogin:${getClientIp(req)}`);
     if (!rate.allowed) {
       res.status(429).json({ message: 'Too many login attempts. Please wait a minute.' });
@@ -790,11 +1097,13 @@ async function startServer() {
     const notifications = messagingStore.listNotifications('admin', 'admin');
     const quickReplies = messagingStore.listQuickReplies();
     const emailOutbox = emailService.getAdminOutbox();
+    const analytics = inventoryStore.getWooAnalyticsSummary(sessionId);
     res.json({
       ok: true,
       admin,
       services: snapshot.products,
       orders,
+      analytics,
       inquiries,
       customers,
       conversations,
@@ -804,6 +1113,47 @@ async function startServer() {
       onlineCustomerIds: realtimeHub.getOnlineCustomerIds(),
       emailOutbox,
       liveMailConfigured: emailService.isLiveMailConfigured(),
+    });
+  });
+
+  app.patch('/api/admin/orders/:orderId', (req, res) => {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    const sessionId = getSessionId(req);
+    const { status, note, deliverableUrl, deliverableLabel } = req.body ?? {};
+    const validStatuses: WooOrderStatus[] = [
+      'pending',
+      'processing',
+      'on-hold',
+      'completed',
+      'cancelled',
+      'refunded',
+    ];
+    if (status !== undefined && !validStatuses.includes(status)) {
+      res.status(400).json({ message: 'Invalid WooCommerce order status.' });
+      return;
+    }
+
+    const result = inventoryStore.updateOrderAdmin({
+      orderId: req.params.orderId,
+      status,
+      note: typeof note === 'string' ? note : undefined,
+      deliverableUrl: typeof deliverableUrl === 'string' ? deliverableUrl : undefined,
+      deliverableLabel: typeof deliverableLabel === 'string' ? deliverableLabel : undefined,
+      authorName: admin.fullName,
+      sessionId,
+    });
+
+    if (!result.ok) {
+      res.status(404).json({ message: result.message });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      order: result.order,
+      snapshot: result.snapshot,
+      analytics: inventoryStore.getWooAnalyticsSummary(sessionId),
     });
   });
 
@@ -1042,8 +1392,15 @@ async function startServer() {
     if (!admin) return;
     const sessionId = getSessionId(req);
     const { productId } = req.params;
-    const { priceEtb, totalStock } = req.body ?? {};
-    const patch: { priceCents?: number; totalStock?: number } = {};
+    const { priceEtb, regularPriceEtb, totalStock, name, tagline, leadTime } = req.body ?? {};
+    const patch: {
+      priceCents?: number;
+      regularPriceCents?: number;
+      totalStock?: number;
+      name?: string;
+      tagline?: string;
+      leadTime?: string;
+    } = {};
     if (priceEtb !== undefined) {
       const numeric = Number(priceEtb);
       if (!Number.isFinite(numeric) || numeric < 500 || numeric > 5000000) {
@@ -1052,6 +1409,12 @@ async function startServer() {
       }
       patch.priceCents = Math.round(numeric * 100);
     }
+    if (regularPriceEtb !== undefined && regularPriceEtb !== '') {
+      const numericReg = Number(regularPriceEtb);
+      if (Number.isFinite(numericReg) && numericReg >= 500) {
+        patch.regularPriceCents = Math.round(numericReg * 100);
+      }
+    }
     if (totalStock !== undefined) {
       const slots = Number(totalStock);
       if (!Number.isInteger(slots) || slots < 0 || slots > 99) {
@@ -1059,6 +1422,15 @@ async function startServer() {
         return;
       }
       patch.totalStock = slots;
+    }
+    if (typeof name === 'string' && name.trim().length >= 3) {
+      patch.name = name.trim();
+    }
+    if (typeof tagline === 'string' && tagline.trim().length >= 6) {
+      patch.tagline = tagline.trim();
+    }
+    if (typeof leadTime === 'string' && leadTime.trim()) {
+      patch.leadTime = leadTime.trim();
     }
 
     const result = inventoryStore.updateServiceListing(productId, patch, sessionId);
