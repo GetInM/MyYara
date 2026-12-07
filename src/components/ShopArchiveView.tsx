@@ -169,7 +169,7 @@ export function ShopArchiveView({
                   onClick={onOpenAdmin}
                   className="inline-flex items-center min-h-[42px] px-4 py-2 text-sm font-medium text-[#003B8E] bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
                 >
-                  Open WP Admin Console
+                  Open Yara Admin Console
                 </button>
               ) : (
                 <button
@@ -208,7 +208,7 @@ export function ShopArchiveView({
 
       {/* WooCommerce Service Models Strip: Different Ways to Purchase */}
       {canAccessStorefront && (
-        <section aria-label="WooCommerce Service Models" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <section aria-label="Yara Service Models" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           {SERVICE_TYPES.map((st, idx) => {
             const meta = WOO_SERVICE_TYPE_META[st];
             const active = selectedServiceType === st;

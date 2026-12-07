@@ -263,7 +263,7 @@ export function CartDrawer({
               <div className="flex items-center justify-between pt-1">
                 <span className="inline-flex items-center gap-1.5 text-xs text-slate-500">
                   <ShieldCheck className="w-3.5 h-3.5 text-[#EA580C]" aria-hidden="true" />
-                  <span>Tokenized WooCommerce Store API</span>
+                  <span>Tokenized Yara Store API</span>
                 </span>
                 <button
                   type="button"

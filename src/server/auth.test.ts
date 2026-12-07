@@ -85,6 +85,35 @@ test('authStore prevents admin emails from signing up, logging in, or starting g
     if (!claimedGuestAsCustomer.ok) {
       assert.equal(claimedGuestAsCustomer.status, 403);
     }
+
+    // Unified login routes claimed admin strictly to admin role
+    const unifiedAdmin = authStore.loginUnified({
+      email: 'owner@yara.et',
+      password: 'ownerpass123',
+    });
+    assert.equal(unifiedAdmin.ok, true);
+    if (unifiedAdmin.ok) {
+      assert.equal(unifiedAdmin.user.role, 'admin');
+    }
+
+    // Unified login routes registered customer strictly to customer role
+    const customerSignup = await authStore.signupCustomer(
+      {
+        fullName: 'Sara Tesfaye',
+        email: 'sara@example.com',
+        password: 'customerpass123',
+      },
+      'http://localhost:3000'
+    );
+    assert.equal(customerSignup.ok, true);
+    const unifiedCustomer = authStore.loginUnified({
+      email: 'sara@example.com',
+      password: 'customerpass123',
+    });
+    assert.equal(unifiedCustomer.ok, true);
+    if (unifiedCustomer.ok) {
+      assert.equal(unifiedCustomer.user.role, 'customer');
+    }
   } finally {
     process.chdir(originalCwd);
     fs.rmSync(tmpRoot, { recursive: true, force: true });

@@ -3,6 +3,7 @@ import type { PublicUser } from '../lib/auth';
 
 export type AppPage =
   | 'store'
+  | 'support'
   | 'product'
   | 'cart'
   | 'checkout'
@@ -17,7 +18,7 @@ interface HeaderProps {
   customerUnreadCount?: number;
   adminUnreadCount?: number;
   onNavigate: (page: AppPage, anchorOrSlug?: string) => void;
-  onContactUs: () => void;
+  onContactUs?: () => void;
   onOpenBag: () => void;
   onOpenLedger: (tab: 'inventory' | 'orders') => void;
   onOpenGate?: (role?: 'customer' | 'admin' | 'guest') => void;
@@ -31,7 +32,6 @@ export function Header({
   customerUnreadCount = 0,
   adminUnreadCount = 0,
   onNavigate,
-  onContactUs,
   onOpenBag,
   onOpenLedger,
   onOpenGate,
@@ -62,7 +62,7 @@ export function Header({
           onClick={(e) => {
             e.preventDefault();
             if (!isAuthenticated) {
-              window.scrollTo({ top: 0, behavior: 'smooth' });
+              onNavigate('store', 'top');
               return;
             }
             if (isGuest) {
@@ -92,9 +92,12 @@ export function Header({
                 data-testid="public-nav-home"
                 onClick={(e) => {
                   e.preventDefault();
-                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                  onNavigate('store', 'top');
                 }}
-                className="text-[#003B8E] font-semibold underline underline-offset-4 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066CC] rounded-sm"
+                aria-current={activePage === 'store' ? 'page' : undefined}
+                className={`hover:text-[#003B8E] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066CC] rounded-sm ${
+                  activePage === 'store' ? 'text-[#003B8E] font-semibold underline underline-offset-4' : ''
+                }`}
               >
                 Home
               </a>
@@ -103,7 +106,11 @@ export function Header({
                 data-testid="public-nav-services"
                 onClick={(e) => {
                   e.preventDefault();
-                  scrollToLandingSection('landing-services');
+                  if (activePage !== 'store') {
+                    onNavigate('store', 'landing-services');
+                  } else {
+                    scrollToLandingSection('landing-services');
+                  }
                 }}
                 className="hover:text-[#003B8E] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066CC] rounded-sm"
               >
@@ -114,27 +121,37 @@ export function Header({
                 data-testid="public-nav-extensions"
                 onClick={(e) => {
                   e.preventDefault();
-                  scrollToLandingSection('landing-extensions');
+                  if (activePage !== 'store') {
+                    onNavigate('store', 'landing-extensions');
+                  } else {
+                    scrollToLandingSection('landing-extensions');
+                  }
                 }}
                 className="hover:text-[#003B8E] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066CC] rounded-sm"
               >
                 Extensions
               </a>
+              <a
+                href="/support"
+                data-testid="public-nav-support"
+                onClick={(e) => {
+                  e.preventDefault();
+                  onNavigate('support');
+                }}
+                aria-current={activePage === 'support' ? 'page' : undefined}
+                className={`hover:text-[#003B8E] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066CC] rounded-sm ${
+                  activePage === 'support' ? 'text-[#003B8E] font-semibold underline underline-offset-4' : ''
+                }`}
+              >
+                Customer Support
+              </a>
               <button
                 type="button"
-                data-testid="public-nav-contact"
-                onClick={() => onOpenGate?.('guest')}
+                data-testid="public-nav-login"
+                onClick={() => onOpenGate?.('customer')}
                 className="hover:text-[#003B8E] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066CC] rounded-sm"
               >
-                Contact us
-              </button>
-              <button
-                type="button"
-                data-testid="public-nav-admin"
-                onClick={() => onOpenGate?.('admin')}
-                className="hover:text-[#003B8E] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066CC] rounded-sm"
-              >
-                Admin
+                Log in
               </button>
             </nav>
 
@@ -214,14 +231,20 @@ export function Header({
                   >
                     Cart
                   </a>
-                  <button
-                    type="button"
-                    data-testid="nav-contact-us"
-                    onClick={onContactUs}
-                    className="hover:text-[#003B8E] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066CC] rounded-sm"
+                  <a
+                    href="/support"
+                    data-testid="nav-support"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      onNavigate('support');
+                    }}
+                    aria-current={activePage === 'support' ? 'page' : undefined}
+                    className={`hover:text-[#003B8E] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066CC] rounded-sm ${
+                      activePage === 'support' ? 'text-[#003B8E] font-semibold underline underline-offset-4' : ''
+                    }`}
                   >
-                    Contact us
-                  </button>
+                    Customer Support
+                  </a>
                   <a
                     href="/account"
                     data-testid="nav-account"
@@ -315,9 +338,12 @@ export function Header({
             href="/"
             onClick={(e) => {
               e.preventDefault();
-              window.scrollTo({ top: 0, behavior: 'smooth' });
+              onNavigate('store', 'top');
             }}
-            className="whitespace-nowrap shrink-0 text-[#003B8E] font-semibold"
+            aria-current={activePage === 'store' ? 'page' : undefined}
+            className={`whitespace-nowrap shrink-0 hover:text-[#003B8E] ${
+              activePage === 'store' ? 'text-[#003B8E] font-semibold' : ''
+            }`}
           >
             Home
           </a>
@@ -325,7 +351,11 @@ export function Header({
             href="/#landing-services"
             onClick={(e) => {
               e.preventDefault();
-              scrollToLandingSection('landing-services');
+              if (activePage !== 'store') {
+                onNavigate('store', 'landing-services');
+              } else {
+                scrollToLandingSection('landing-services');
+              }
             }}
             className="whitespace-nowrap shrink-0 hover:text-[#003B8E]"
           >
@@ -335,25 +365,37 @@ export function Header({
             href="/#landing-extensions"
             onClick={(e) => {
               e.preventDefault();
-              scrollToLandingSection('landing-extensions');
+              if (activePage !== 'store') {
+                onNavigate('store', 'landing-extensions');
+              } else {
+                scrollToLandingSection('landing-extensions');
+              }
             }}
             className="whitespace-nowrap shrink-0 hover:text-[#003B8E]"
           >
             Extensions
           </a>
+          <a
+            href="/support"
+            data-testid="mobile-public-nav-support"
+            aria-label="Customer Support"
+            onClick={(e) => {
+              e.preventDefault();
+              onNavigate('support');
+            }}
+            aria-current={activePage === 'support' ? 'page' : undefined}
+            className={`whitespace-nowrap shrink-0 hover:text-[#003B8E] ${
+              activePage === 'support' ? 'text-[#003B8E] font-semibold' : ''
+            }`}
+          >
+            Support
+          </a>
           <button
             type="button"
-            onClick={() => onOpenGate?.('guest')}
+            onClick={() => onOpenGate?.('customer')}
             className="whitespace-nowrap shrink-0 hover:text-[#003B8E] cursor-pointer"
           >
-            Contact us
-          </button>
-          <button
-            type="button"
-            onClick={() => onOpenGate?.('admin')}
-            className="whitespace-nowrap shrink-0 hover:text-[#003B8E] cursor-pointer"
-          >
-            Admin
+            Log in
           </button>
         </nav>
       )}
@@ -370,7 +412,10 @@ export function Header({
               e.preventDefault();
               onNavigate('store', 'top');
             }}
-            className="whitespace-nowrap shrink-0 hover:text-[#003B8E]"
+            aria-current={isShopActive ? 'page' : undefined}
+            className={`whitespace-nowrap shrink-0 hover:text-[#003B8E] ${
+              isShopActive ? 'text-[#003B8E] font-semibold' : ''
+            }`}
           >
             Shop
           </a>
@@ -386,20 +431,31 @@ export function Header({
               >
                 Services
               </a>
-              <button
-                type="button"
-                onClick={onContactUs}
-                className="whitespace-nowrap shrink-0 hover:text-[#003B8E] cursor-pointer"
+              <a
+                href="/support"
+                data-testid="mobile-nav-support"
+                aria-label="Customer Support"
+                onClick={(e) => {
+                  e.preventDefault();
+                  onNavigate('support');
+                }}
+                aria-current={activePage === 'support' ? 'page' : undefined}
+                className={`whitespace-nowrap shrink-0 hover:text-[#003B8E] ${
+                  activePage === 'support' ? 'text-[#003B8E] font-semibold' : ''
+                }`}
               >
-                Contact us
-              </button>
+                Support
+              </a>
               <a
                 href="/account"
                 onClick={(e) => {
                   e.preventDefault();
                   onNavigate('account');
                 }}
-                className="whitespace-nowrap shrink-0 hover:text-[#003B8E]"
+                aria-current={activePage === 'account' ? 'page' : undefined}
+                className={`whitespace-nowrap shrink-0 hover:text-[#003B8E] ${
+                  activePage === 'account' ? 'text-[#003B8E] font-semibold' : ''
+                }`}
               >
                 My Account
                 {customerUnreadCount > 0 ? ` (${customerUnreadCount})` : ''}

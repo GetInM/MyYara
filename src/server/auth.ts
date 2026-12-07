@@ -443,6 +443,45 @@ class AuthStore {
     };
   }
 
+  public loginUnified(input: {
+    email?: string;
+    password?: string;
+  }):
+    | { ok: true; user: PublicUser; token: string }
+    | {
+        ok: false;
+        status: number;
+        message: string;
+        errors?: Record<string, string>;
+        needsAdminClaim?: boolean;
+      } {
+    const errors = validateLoginInput(input);
+    if (Object.keys(errors).length > 0) {
+      return {
+        ok: false,
+        status: 400,
+        message: 'Please enter a valid email and password.',
+        errors,
+      };
+    }
+
+    const email = input.email!.trim().toLowerCase();
+    if (this.isReservedAdminEmail(email)) {
+      const status = this.getAdminStatus();
+      if (!status.envConfigured && !status.adminClaimed) {
+        return {
+          ok: false,
+          status: 403,
+          needsAdminClaim: true,
+          message: 'Admin account has not been set up yet. Complete first-run admin setup below.',
+        };
+      }
+      return this.loginAdmin({ email, password: input.password });
+    }
+
+    return this.loginCustomer({ email, password: input.password });
+  }
+
   public async requestMagicLink(
     emailInput: string | undefined,
     baseUrl: string

@@ -936,7 +936,7 @@ export function AdminPage({
       count: unreadMessagesCount > 0 ? `${unreadMessagesCount} new` : conversations.length,
       icon: MessageSquare,
     },
-    { key: 'settings', label: 'WooCommerce Settings', icon: Settings },
+    { key: 'settings', label: 'Yara Settings', icon: Settings },
     { key: 'emails', label: 'Email Outbox', count: emailOutbox.length, icon: Mail },
   ];
 
@@ -966,8 +966,8 @@ export function AdminPage({
     },
     {
       id: 'woo-extensions',
-      title: 'Activate WooCommerce Bookings, Subscriptions & Gateways',
-      detail: `${WOO_PLATFORM_EXTENSIONS.length} WooCommerce modules running (10-min slot holds, Chapa/Telebirr/Card ready).`,
+      title: 'Activate Yara Bookings, Subscriptions & Gateways',
+      detail: `${WOO_PLATFORM_EXTENSIONS.length} Yara modules running (10-min slot holds, Chapa/Telebirr/Card ready).`,
       done: true,
       targetTab: 'extensions',
       cta: 'View extensions',
@@ -982,7 +982,7 @@ export function AdminPage({
     },
     {
       id: 'live-orders-inbox',
-      title: 'Respond to inquiries & fulfill WooCommerce orders',
+      title: 'Respond to inquiries & fulfill Yara orders',
       detail: `${orders.length} orders recorded · ${conversations.length} customer/guest threads.`,
       done: orders.length > 0 || conversations.length > 0,
       targetTab: conversations.length > 0 ? 'messages' : 'orders',
@@ -1009,7 +1009,7 @@ export function AdminPage({
             </button>
           )}
           <h1 className="text-3xl sm:text-4xl font-bold text-[#002B6B] tracking-tight text-balance">
-            Yara WooCommerce Admin
+            Yara Admin Console
           </h1>
           <p className="text-sm text-slate-600 max-w-2xl">
             Manage store analytics, fulfill orders with deliverables, adjust ETB pricing and sprint capacity, and reply in customer threads.
@@ -1243,7 +1243,7 @@ export function AdminPage({
           {/* Classic WP-Admin / WooCommerce 2-Column Workspace */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 items-start">
             {/* Left WP-Admin Rail */}
-            <aside aria-label="WooCommerce Admin navigation" className="lg:col-span-3 space-y-4">
+            <aside aria-label="Yara Admin navigation" className="lg:col-span-3 space-y-4">
               <div className="bg-[#002B6B] text-white rounded-2xl p-4 space-y-3">
                 <div className="px-2 pb-3 border-b border-white/15">
                   <p className="text-[11px] uppercase tracking-wider text-blue-200 font-semibold">
@@ -1305,7 +1305,7 @@ export function AdminPage({
                     <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
                       <div className="space-y-0.5">
                         <p className="text-xs font-semibold text-[#C2410C]">
-                          WooCommerce Store Setup
+                          Yara Store Setup
                         </p>
                         <h2 className="text-lg font-bold text-[#002B6B]">
                           Get started with Yara Storefront
@@ -1395,7 +1395,7 @@ export function AdminPage({
                     <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
                       <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
                         <h2 className="text-base font-bold text-[#002B6B]">
-                          Recent WooCommerce Orders
+                          Recent Yara Orders
                         </h2>
                         <button
                           type="button"
@@ -1469,7 +1469,7 @@ export function AdminPage({
                     <div>
                       <h2 className="text-lg font-bold text-[#002B6B]">Orders Management</h2>
                       <p className="text-xs text-slate-600">
-                        Filter orders by WooCommerce status, post customer notes, or attach downloadable deliverables.
+                        Filter orders by status, post customer notes, or attach downloadable deliverables.
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -1854,7 +1854,7 @@ export function AdminPage({
                         Add New Product / Engineering Package
                       </h2>
                       <p className="text-xs text-slate-600">
-                        New products appear immediately in the WooCommerce Shop Archive and Store API.
+                        New products appear immediately in the Yara Shop Archive and Store API.
                       </p>
                     </div>
 
@@ -2063,7 +2063,7 @@ export function AdminPage({
                   <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
                     <div className="space-y-1 pb-3 border-b border-slate-100">
                       <h2 className="text-lg font-bold text-[#002B6B]">
-                        WooCommerce Coupons &amp; Promotions
+                        Yara Coupons &amp; Promotions
                       </h2>
                       <p className="text-xs text-slate-600">
                         Active server-verified promo codes available to Customers on Cart and Checkout pages.
@@ -2101,10 +2101,10 @@ export function AdminPage({
                   <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4">
                     <div className="space-y-1 pb-3 border-b border-slate-100">
                       <h2 className="text-lg font-bold text-[#002B6B]">
-                        WooCommerce Extensions &amp; Storefront Services
+                        Yara Extensions &amp; Storefront Services
                       </h2>
                       <p className="text-xs text-slate-600">
-                        Core and specialized WooCommerce capabilities running inside Yara Technologies for Sprint Bookings, Subscriptions, Gateways, Taxes, and Messaging.
+                        Core and specialized Yara capabilities for Sprint Bookings, Subscriptions, Gateways, Taxes, and Messaging.
                       </p>
                     </div>
 
@@ -2171,7 +2171,7 @@ export function AdminPage({
                 <div data-testid="admin-settings-view" className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-6">
                   <div className="space-y-1 pb-3 border-b border-slate-100">
                     <h2 className="text-lg font-bold text-[#002B6B]">
-                      WooCommerce Store Settings
+                      Yara Store Settings
                     </h2>
                     <p className="text-xs text-slate-600">
                       Authoritative Storefront defaults enforced across Cart, Checkout, and Admin reporting.

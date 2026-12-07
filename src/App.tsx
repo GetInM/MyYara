@@ -4,6 +4,7 @@ import { AdminPage } from './admin/AdminPage';
 import { CartDrawer } from './components/CartDrawer';
 import { CartPageView } from './components/CartPageView';
 import { CheckoutPageView } from './components/CheckoutPageView';
+import { CustomerSupportView } from './components/CustomerSupportView';
 import { EntryAccessGate } from './components/EntryAccessGate';
 import { Header, type AppPage } from './components/Header';
 import { LandingWelcomeView } from './components/LandingWelcomeView';
@@ -28,6 +29,9 @@ function parseLocationRoute(): { page: AppPage; productSlug: string | null } {
 
   if (pathname === '/admin' || hash === '#admin') {
     return { page: 'admin', productSlug: null };
+  }
+  if (pathname === '/support' || hash === '#support') {
+    return { page: 'support', productSlug: null };
   }
   if (pathname === '/cart' || hash === '#cart') {
     return { page: 'cart', productSlug: null };
@@ -152,7 +156,7 @@ export default function App() {
           (window.location.pathname === '/contact' || window.location.hash === '#contact'))
     );
     const hasProtectedRoute = Boolean(
-      initialRoute.page !== 'store' ||
+      (initialRoute.page !== 'store' && initialRoute.page !== 'support') ||
         params?.has('reset') ||
         params?.has('verify') ||
         params?.has('magic') ||
@@ -169,7 +173,7 @@ export default function App() {
       const parsed = parseLocationRoute();
       setActivePage(parsed.page);
       setActiveProductSlug(parsed.productSlug);
-      if (!authToken && parsed.page !== 'store') {
+      if (!authToken && parsed.page !== 'store' && parsed.page !== 'support') {
         setGateState({
           open: true,
           role: parsed.page === 'admin' ? 'admin' : 'customer',
@@ -268,6 +272,7 @@ export default function App() {
       if (
         isGuest &&
         (page === 'store' ||
+          page === 'support' ||
           page === 'product' ||
           page === 'cart' ||
           page === 'checkout' ||
@@ -284,6 +289,14 @@ export default function App() {
 
       setBagOpen(false);
       setActivePage(page);
+
+      if (page === 'support') {
+        if (window.location.pathname !== '/support') {
+          window.history.pushState(null, '', '/support');
+        }
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
 
       if (page === 'product') {
         const slug = anchorOrSlug ?? null;
@@ -383,7 +396,7 @@ export default function App() {
       setPendingProductId(order.items[0]?.productId ?? null);
       setPendingGeneralContact(false);
       setPendingInitialText(
-        `Hi Abdulaziz, I just placed WooCommerce Order #${order.orderId} (${order.items
+        `Hi Abdulaziz, I just placed Yara Order #${order.orderId} (${order.items
           .map((i) => `${i.qty}x ${i.name}`)
           .join(', ')}). Let's coordinate kickoff.`
       );
@@ -405,6 +418,25 @@ export default function App() {
     window.history.pushState(null, '', '/account?contact=general');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [authUser?.role]);
+
+  const handleStartSupportMessage = useCallback(
+    (initialText?: string) => {
+      if (authUser?.role === 'admin') return;
+      if (!isAuthenticated) {
+        setPendingInitialText(initialText?.trim() || null);
+        setGateState({ open: true, role: 'guest' });
+        return;
+      }
+      setPendingProductId(null);
+      setPendingGeneralContact(true);
+      setPendingInitialText(initialText?.trim() || null);
+      setAccountSection('conversations');
+      setActivePage('account');
+      window.history.pushState(null, '', '/account?contact=general');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [authUser?.role, isAuthenticated]
+  );
 
   const handleAuthSuccess = useCallback(
     (user: PublicUser, token: string, initialGuestMessage?: string) => {
@@ -485,6 +517,11 @@ export default function App() {
         (p) => p.slug === activeProductSlug || p.id === activeProductSlug
       ) ?? null,
     [activeProductSlug, products]
+  );
+
+  const supportCatalogProducts = useMemo(
+    () => products.filter((p) => p.category === 'Maintenance & Retainers'),
+    [products]
   );
 
   const handleAddToBag = async (product: ProductPublicView) => {
@@ -766,6 +803,17 @@ export default function App() {
               }
             />
           </>
+        ) : activePage === 'support' ? (
+          <CustomerSupportView
+            isAuthenticated={canAccessStorefront}
+            isAdmin={authUser?.role === 'admin'}
+            supportCatalogProducts={canAccessStorefront ? supportCatalogProducts : []}
+            actionBusyId={actionBusyId}
+            onBack={() => handleNavigate('store', 'top')}
+            onStartSupportMessage={handleStartSupportMessage}
+            onAddToBag={canAccessStorefront ? handleAddToBag : undefined}
+            onInspectProduct={canAccessStorefront ? handleInspectProduct : undefined}
+          />
         ) : !isAuthenticated ? (
           <LandingWelcomeView
             onGetStarted={(role = 'customer') => setGateState({ open: true, role })}
@@ -895,113 +943,181 @@ export default function App() {
             <span>+251902452700</span>
           </div>
 
-          {!isAuthenticated && (
-            <div className="flex flex-wrap items-center gap-5">
-              <button
-                type="button"
-                onClick={() => setGateState({ open: true, role: 'customer' })}
-                className="hover:text-[#003B8E] transition-colors cursor-pointer"
-              >
-                Get Started
-              </button>
-              <a
-                href="/#landing-services"
-                onClick={(e) => {
-                  e.preventDefault();
-                  document.getElementById('landing-services')?.scrollIntoView({ behavior: 'smooth' });
-                }}
-                className="hover:text-[#003B8E] transition-colors"
-              >
-                Services
-              </a>
-              <button
-                type="button"
-                onClick={() => setGateState({ open: true, role: 'guest' })}
-                className="hover:text-[#003B8E] transition-colors cursor-pointer"
-              >
-                Contact Admin
-              </button>
-              <button
-                type="button"
-                onClick={() => setGateState({ open: true, role: 'admin' })}
-                className="hover:text-[#003B8E] transition-colors cursor-pointer"
-              >
-                Admin Console
-              </button>
-            </div>
-          )}
-
-          {canAccessStorefront && (
-            <div className="flex flex-wrap items-center gap-5">
-              <a
-                href="/"
-                onClick={(e) => {
-                  e.preventDefault();
-                  handleNavigate('store', 'top');
-                }}
-                className="hover:text-[#003B8E] transition-colors"
-              >
-                Shop
-              </a>
-              <button
-                type="button"
-                onClick={() => setLedgerState({ open: true, tab: 'inventory' })}
-                className="hover:text-[#003B8E] transition-colors cursor-pointer"
-              >
-                Capacity Ledger
-              </button>
-              <button
-                type="button"
-                onClick={() => setLedgerState({ open: true, tab: 'orders' })}
-                className="hover:text-[#003B8E] transition-colors cursor-pointer"
-              >
-                Orders Ledger
-              </button>
-              {authUser?.role !== 'admin' && (
-                <>
-                  <a
-                    href="/cart"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      handleNavigate('cart');
-                    }}
-                    className="hover:text-[#003B8E] transition-colors"
-                  >
-                    Cart
-                  </a>
-                  <button
-                    type="button"
-                    onClick={handleContactUs}
-                    className="hover:text-[#003B8E] transition-colors cursor-pointer"
-                  >
-                    Contact us
-                  </button>
-                  <a
-                    href="/account"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      handleNavigate('account');
-                    }}
-                    className="hover:text-[#003B8E] transition-colors"
-                  >
-                    My Account
-                  </a>
-                </>
-              )}
-              {authUser?.role === 'admin' && (
+          <div className="flex flex-wrap items-center gap-5">
+            {!isAuthenticated && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setGateState({ open: true, role: 'customer' })}
+                  className="hover:text-[#003B8E] transition-colors cursor-pointer"
+                >
+                  Get Started
+                </button>
                 <a
-                  href="/admin"
+                  href="/#landing-services"
                   onClick={(e) => {
                     e.preventDefault();
-                    handleNavigate('admin');
+                    handleNavigate('store', 'landing-services');
                   }}
                   className="hover:text-[#003B8E] transition-colors"
                 >
-                  Admin
+                  Services
                 </a>
-              )}
+                <a
+                  href="/support"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    handleNavigate('support');
+                  }}
+                  className="hover:text-[#003B8E] transition-colors"
+                >
+                  Customer Support
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setGateState({ open: true, role: 'customer' })}
+                  className="hover:text-[#003B8E] transition-colors cursor-pointer"
+                >
+                  Log in
+                </button>
+              </>
+            )}
+
+            {canAccessStorefront && (
+              <>
+                <a
+                  href="/"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    handleNavigate('store', 'top');
+                  }}
+                  className="hover:text-[#003B8E] transition-colors"
+                >
+                  Shop
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setLedgerState({ open: true, tab: 'inventory' })}
+                  className="hover:text-[#003B8E] transition-colors cursor-pointer"
+                >
+                  Capacity Ledger
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLedgerState({ open: true, tab: 'orders' })}
+                  className="hover:text-[#003B8E] transition-colors cursor-pointer"
+                >
+                  Orders Ledger
+                </button>
+                {authUser?.role !== 'admin' && (
+                  <>
+                    <a
+                      href="/cart"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        handleNavigate('cart');
+                      }}
+                      className="hover:text-[#003B8E] transition-colors"
+                    >
+                      Cart
+                    </a>
+                    <a
+                      href="/support"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        handleNavigate('support');
+                      }}
+                      className="hover:text-[#003B8E] transition-colors"
+                    >
+                      Customer Support
+                    </a>
+                    <a
+                      href="/account"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        handleNavigate('account');
+                      }}
+                      className="hover:text-[#003B8E] transition-colors"
+                    >
+                      My Account
+                    </a>
+                  </>
+                )}
+                {authUser?.role === 'admin' && (
+                  <a
+                    href="/admin"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      handleNavigate('admin');
+                    }}
+                    className="hover:text-[#003B8E] transition-colors"
+                  >
+                    Admin
+                  </a>
+                )}
+              </>
+            )}
+
+            <div
+              aria-label="Social media"
+              className="flex items-center gap-2 sm:pl-4 sm:border-l sm:border-slate-200"
+            >
+              <a
+                href="https://x.com/Abdulaziz452700"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="X (@Abdulaziz452700)"
+                title="X: @Abdulaziz452700"
+                data-testid="footer-social-x"
+                className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 text-slate-600 hover:text-[#003B8E] hover:border-[#003B8E]/40 hover:bg-blue-50/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066CC]"
+              >
+                <svg
+                  className="w-3.5 h-3.5"
+                  viewBox="0 0 24 24"
+                  fill="currentColor"
+                  aria-hidden="true"
+                >
+                  <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
+                </svg>
+              </a>
+              <a
+                href="https://www.tiktok.com/@yaratech2700"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="TikTok (@yaratech2700)"
+                title="TikTok: @yaratech2700"
+                data-testid="footer-social-tiktok"
+                className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 text-slate-600 hover:text-[#003B8E] hover:border-[#003B8E]/40 hover:bg-blue-50/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066CC]"
+              >
+                <svg
+                  className="w-3.5 h-3.5"
+                  viewBox="0 0 24 24"
+                  fill="currentColor"
+                  aria-hidden="true"
+                >
+                  <path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-5.2 1.74 2.89 2.89 0 0 1 2.31-4.64 2.93 2.93 0 0 1 .88.13V9.4a6.84 6.84 0 0 0-1-.05A6.33 6.33 0 0 0 5 20.1a6.34 6.34 0 0 0 10.86-4.43v-7a8.16 8.16 0 0 0 4.77 1.52v-3.4a4.85 4.85 0 0 1-1-.1z" />
+                </svg>
+              </a>
+              <a
+                href="https://web.facebook.com/profile.php?id=61574891727999"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Facebook"
+                title="Facebook"
+                data-testid="footer-social-facebook"
+                className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 text-slate-600 hover:text-[#003B8E] hover:border-[#003B8E]/40 hover:bg-blue-50/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066CC]"
+              >
+                <svg
+                  className="w-3.5 h-3.5"
+                  viewBox="0 0 24 24"
+                  fill="currentColor"
+                  aria-hidden="true"
+                >
+                  <path d="M13.5 21v-8.25h2.76l.41-3.2H13.5V7.5c0-.93.26-1.56 1.59-1.56h1.7V3.08A22.8 22.8 0 0 0 14.31 3c-2.45 0-4.13 1.5-4.13 4.24v2.31H7.4v3.2h2.78V21h3.32z" />
+                </svg>
+              </a>
             </div>
-          )}
+          </div>
         </div>
       </footer>
 

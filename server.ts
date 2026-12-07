@@ -615,6 +615,69 @@ async function startServer() {
     res.json({ ok: true, user: outcome.user, token: outcome.token });
   });
 
+  app.post('/api/auth/signin', (req, res) => {
+    const rate = authRateLimiter.check(`auth:${getClientIp(req)}`);
+    if (!rate.allowed) {
+      res.status(429).json({ message: 'Too many sign-in attempts. Wait a moment and try again.' });
+      return;
+    }
+    const { email, password } = req.body ?? {};
+    const emailStr = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    const isAdminEmail = authStore.isReservedAdminEmail(emailStr);
+
+    if (isAdminEmail) {
+      if (
+        rejectActiveRole(
+          req,
+          res,
+          'customer',
+          'Customer accounts cannot sign in to the Admin portal.'
+        )
+      ) {
+        return;
+      }
+      const status = authStore.getAdminStatus();
+      if (!status.envConfigured && !status.adminClaimed) {
+        res.status(403).json({
+          code: 'ADMIN_SETUP_REQUIRED',
+          message: 'Admin account has not been set up yet. Set your admin password below.',
+        });
+        return;
+      }
+      const outcome = authStore.loginAdmin({ email: emailStr, password });
+      if (!outcome.ok) {
+        res.status(outcome.status).json({
+          code: 'LOGIN_FAILED',
+          message: outcome.message,
+        });
+        return;
+      }
+      res.json({ ok: true, user: outcome.user, token: outcome.token });
+      return;
+    }
+
+    if (
+      rejectActiveRole(
+        req,
+        res,
+        'admin',
+        'Signed-in administrators cannot sign in as a customer.'
+      )
+    ) {
+      return;
+    }
+    const outcome = authStore.loginCustomer({ email: emailStr, password });
+    if (!outcome.ok) {
+      res.status(outcome.status).json({
+        code: 'LOGIN_FAILED',
+        message: outcome.message,
+        errors: outcome.errors,
+      });
+      return;
+    }
+    res.json({ ok: true, user: outcome.user, token: outcome.token });
+  });
+
   app.post('/api/auth/guest', (req, res) => {
     if (
       rejectActiveRole(
@@ -1140,7 +1203,7 @@ async function startServer() {
       'refunded',
     ];
     if (status !== undefined && !validStatuses.includes(status)) {
-      res.status(400).json({ message: 'Invalid WooCommerce order status.' });
+      res.status(400).json({ message: 'Invalid Yara order status.' });
       return;
     }
 

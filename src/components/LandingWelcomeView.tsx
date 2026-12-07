@@ -23,7 +23,7 @@ export function LandingWelcomeView({ onGetStarted }: LandingWelcomeViewProps) {
         <div className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-7 sm:p-9 flex flex-col justify-between gap-7">
           <div className="space-y-4">
             <p className="text-xs font-semibold text-[#C2410C]">
-              Yara Technologies · WooCommerce Service Platform
+              Yara Technologies · Service Platform
             </p>
             <h1
               className="font-bold text-[#002B6B] tracking-tight leading-[1.1] text-balance"
@@ -32,7 +32,7 @@ export function LandingWelcomeView({ onGetStarted }: LandingWelcomeViewProps) {
               Launch software &amp; digital services built for growth.
             </h1>
             <p className="text-sm text-slate-600 leading-relaxed max-w-[44ch]">
-              Explore engineering sprint bookings, browser extensions, API &amp; AI automations, and monthly SLA retainers powered by a full WooCommerce workflow in Ethiopian Birr (ETB).
+              Explore engineering sprint bookings, browser extensions, API &amp; AI automations, and monthly SLA retainers powered by Yara in Ethiopian Birr (ETB).
             </p>
           </div>
 
@@ -77,7 +77,7 @@ export function LandingWelcomeView({ onGetStarted }: LandingWelcomeViewProps) {
       <section id="landing-services" className="scroll-mt-20 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
           <div className="space-y-1">
-            <p className="text-xs font-semibold text-[#C2410C]">Different Services with WooCommerce</p>
+            <p className="text-xs font-semibold text-[#C2410C]">Different Services with Yara</p>
             <h2 className="text-2xl font-bold text-[#002B6B] tracking-tight">
               Choose how you buy engineering &amp; digital services
             </h2>
@@ -126,18 +126,18 @@ export function LandingWelcomeView({ onGetStarted }: LandingWelcomeViewProps) {
       <section id="landing-extensions" className="scroll-mt-20 space-y-5 pt-2 border-t border-slate-200/80">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
           <div className="space-y-1">
-            <p className="text-xs font-semibold text-[#C2410C]">WooCommerce Core Architecture</p>
+            <p className="text-xs font-semibold text-[#C2410C]">Yara Core Architecture</p>
             <h2 className="text-2xl font-bold text-[#002B6B] tracking-tight">
               Built-in store extensions &amp; workflows
             </h2>
           </div>
           <button
             type="button"
-            onClick={() => onGetStarted('admin')}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#003B8E] hover:underline underline-offset-4 whitespace-nowrap cursor-pointer self-start sm:self-auto"
+            onClick={() => onGetStarted('customer')}
+            className="inline-flex items-center gap-2 min-h-[40px] px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-[#003B8E] hover:bg-[#002B6B] rounded-lg transition-colors whitespace-nowrap cursor-pointer self-start sm:self-auto"
           >
-            <Layers className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Store Admin Login</span>
+            <Layers className="w-4 h-4 text-orange-300" aria-hidden="true" />
+            <span>Get Started</span>
           </button>
         </div>
 

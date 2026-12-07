@@ -101,7 +101,7 @@ export const WOO_SERVICE_TYPE_META: Record<
 export const WOO_PLATFORM_EXTENSIONS: WooExtensionConfig[] = [
   {
     id: 'ext-bookings',
-    name: 'WooCommerce Bookings · 10-Min Slot Hold',
+    name: 'Yara Bookings · 10-Min Slot Hold',
     category: 'Capacity & Scheduling',
     description:
       'Reserves live engineering sprint slots atomically for 10 minutes at add-to-cart and automatically releases expired or cancelled holds.',
@@ -111,7 +111,7 @@ export const WOO_PLATFORM_EXTENSIONS: WooExtensionConfig[] = [
   },
   {
     id: 'ext-payments',
-    name: 'WooPayments & Local ETB Gateways',
+    name: 'Yara Payments & Local ETB Gateways',
     category: 'Payments',
     description:
       'Tokenized card checkout with Luhn/CVC verification and webhook settlement support for Chapa, Telebirr, and bank transfer callbacks.',
@@ -121,7 +121,7 @@ export const WOO_PLATFORM_EXTENSIONS: WooExtensionConfig[] = [
   },
   {
     id: 'ext-subscriptions',
-    name: 'WooCommerce Subscriptions · Monthly SLA',
+    name: 'Yara Subscriptions · Monthly SLA',
     category: 'Recurring Revenue',
     description:
       'Powers monthly engineering retainers with dedicated priority hours, security patch cycles, and direct developer SLA portal access.',
@@ -141,7 +141,7 @@ export const WOO_PLATFORM_EXTENSIONS: WooExtensionConfig[] = [
   },
   {
     id: 'ext-marketing-coupons',
-    name: 'WooCommerce Coupons & Kickoff Promos',
+    name: 'Yara Coupons & Kickoff Promos',
     category: 'Marketing',
     description:
       'Server-validated promotional codes (YARA10 for 10% kickoff discount, STARTUP5 for 5% builder credit) applied cleanly to cart and checkout.',
@@ -692,7 +692,7 @@ export function commitOrderAtomically(
     orderNotes: [
       {
         id: `note_${now.toString(36)}_init`,
-        author: 'Yara WooCommerce System',
+        author: 'Yara System',
         note: `Order #${orderId} payment authorized via ${payment.brand} ending ${payment.last4}. Status set to Processing.`,
         customerVisible: true,
         createdAt: now,

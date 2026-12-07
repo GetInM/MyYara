@@ -491,7 +491,7 @@ export function AccountPage({
             {isGuestSession
               ? 'Guests can message Abdulaziz Alemu directly without logging in. Sign in or create a Customer account to unlock Shop, Orders, Downloads, and Checkout.'
               : isCustomerSignedIn
-              ? 'Manage your WooCommerce orders, project deliverables, direct messages with Yara Technologies, and security settings.'
+              ? 'Manage your Yara orders, project deliverables, direct messages with Yara Technologies, and security settings.'
               : 'Sign in or create an account to manage orders and conversations.'}
           </p>
         </div>
@@ -889,7 +889,7 @@ export function AccountPage({
                   <div className="p-8 text-center space-y-2">
                     <p className="text-sm font-semibold text-slate-900">No downloads available yet.</p>
                     <p className="text-xs text-slate-600">
-                      Deliverables unlock here automatically when your WooCommerce order is marked Completed or when Admin shares a private deliverable link in chat.
+                      Deliverables unlock here automatically when your Yara order is marked Completed or when Admin shares a private deliverable link in chat.
                     </p>
                   </div>
                 ) : (
