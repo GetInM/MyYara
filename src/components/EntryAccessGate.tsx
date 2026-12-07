@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, X } from 'lucide-react';
+import { ArrowLeft, Mail, MessageCircle, Smartphone, X } from 'lucide-react';
 import {
+  isValidPhoneFormat,
   validateAdminClaimInput,
   validateCustomerSignupInput,
   validateGuestChatInput,
@@ -8,10 +9,18 @@ import {
   validateMagicLinkInput,
   validatePasswordResetConfirmInput,
   type PublicUser,
+  type VerificationMethod,
 } from '../lib/auth';
 
 type EntryRole = 'customer' | 'admin' | 'guest';
-type FormView = 'login' | 'signup' | 'magic' | 'reset' | 'guest' | 'admin-setup';
+type FormView =
+  | 'login'
+  | 'signup'
+  | 'verify-email'
+  | 'magic'
+  | 'reset'
+  | 'guest'
+  | 'admin-setup';
 
 interface AdminStatusResponse {
   envConfigured: boolean;
@@ -48,6 +57,8 @@ export function EntryAccessGate({
     phone: '',
     company: '',
     password: '',
+    confirmPassword: '',
+    verificationMethod: 'email' as VerificationMethod,
   });
   const [magicEmail, setMagicEmail] = useState('');
   const [resetEmail, setResetEmail] = useState('');
@@ -66,6 +77,14 @@ export function EntryAccessGate({
     email: '',
     message: '',
   });
+
+  const [pendingVerifyEmail, setPendingVerifyEmail] = useState('');
+  const [pendingVerifyMethod, setPendingVerifyMethod] = useState<VerificationMethod>('email');
+  const [pendingVerifyPhone, setPendingVerifyPhone] = useState('');
+  const [verifyTokenInput, setVerifyTokenInput] = useState('');
+  const [verifyOtpInput, setVerifyOtpInput] = useState('');
+  const [verifyChannelConfigured, setVerifyChannelConfigured] = useState<boolean | null>(null);
+  const [verifyLiveMail, setVerifyLiveMail] = useState<boolean | null>(null);
 
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [statusError, setStatusError] = useState<string | null>(null);
@@ -149,6 +168,29 @@ export function EntryAccessGate({
         setStatusSuccess('Complete first-time admin password setup to continue.');
         return;
       }
+      if (data?.code === 'EMAIL_NOT_VERIFIED') {
+        const method: VerificationMethod =
+          data.verificationMethod === 'sms' || data.verificationMethod === 'whatsapp'
+            ? data.verificationMethod
+            : 'email';
+        setPendingVerifyEmail(loginForm.email.trim().toLowerCase());
+        setPendingVerifyMethod(method);
+        setPendingVerifyPhone(typeof data.phone === 'string' ? data.phone : '');
+        setVerifyTokenInput('');
+        setVerifyOtpInput('');
+        setVerifyChannelConfigured(
+          typeof data.channelConfigured === 'boolean' ? data.channelConfigured : null
+        );
+        setVerifyLiveMail(
+          typeof data.liveMailConfigured === 'boolean' ? data.liveMailConfigured : null
+        );
+        setView('verify-email');
+        setStatusError(
+          data.message ||
+            'Please verify your account before signing in.'
+        );
+        return;
+      }
       if (!res.ok || !data.user || !data.token) {
         if (data.errors) setFieldErrors(data.errors);
         setStatusError(data.message || 'Invalid email or password.');
@@ -179,14 +221,180 @@ export function EntryAccessGate({
         body: JSON.stringify(signupForm),
       });
       const data = await res.json();
-      if (!res.ok || !data.user || !data.token) {
+      if (!res.ok || !data.user) {
         if (data.errors) setFieldErrors(data.errors);
         setStatusError(data.message || 'Unable to create account.');
+        return;
+      }
+      if (data.verificationRequired || !data.token) {
+        const method: VerificationMethod =
+          data.verificationMethod === 'sms' || data.verificationMethod === 'whatsapp'
+            ? data.verificationMethod
+            : signupForm.verificationMethod;
+        const phoneVal = data.user.phone || signupForm.phone.trim();
+        const channelLive =
+          typeof data.channelConfigured === 'boolean'
+            ? data.channelConfigured
+            : method === 'email' && typeof data.liveMailConfigured === 'boolean'
+              ? data.liveMailConfigured
+              : null;
+        setPendingVerifyEmail(data.user.email || signupForm.email.trim().toLowerCase());
+        setPendingVerifyMethod(method);
+        setPendingVerifyPhone(phoneVal);
+        setVerifyChannelConfigured(channelLive);
+        setVerifyLiveMail(
+          typeof data.liveMailConfigured === 'boolean' ? data.liveMailConfigured : null
+        );
+        setVerifyTokenInput('');
+        setVerifyOtpInput('');
+        setView('verify-email');
+        if (method === 'whatsapp') {
+          setStatusSuccess(
+            channelLive
+              ? `Account created! We sent a 6-digit WhatsApp code to ${phoneVal}.`
+              : `Account created! Enter the 6-digit WhatsApp verification code for ${phoneVal} to continue.`
+          );
+        } else if (method === 'sms') {
+          setStatusSuccess(
+            channelLive
+              ? `Account created! We sent a 6-digit SMS code to ${phoneVal}.`
+              : `Account created! Enter the 6-digit SMS verification code for ${phoneVal} to continue.`
+          );
+        } else {
+          setStatusSuccess(
+            data.liveMailConfigured
+              ? `Account created! We sent a verification link to ${data.user.email}.`
+              : `Account created! Verify ${data.user.email} using the verification link before signing in.`
+          );
+        }
         return;
       }
       onAuthSuccess(data.user, data.token);
     } catch {
       setStatusError('Network error while creating account.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResendVerification = async (overrideMethod?: VerificationMethod) => {
+    clearFeedback();
+    const method = overrideMethod ?? pendingVerifyMethod;
+    const targetEmail = pendingVerifyEmail.trim().toLowerCase();
+    if (!targetEmail) {
+      setStatusError('Please enter your email address.');
+      return;
+    }
+    const trimmedPhone = pendingVerifyPhone.trim();
+    if (method !== 'email') {
+      if (!trimmedPhone) {
+        setFieldErrors({ phone: 'Enter your phone number with country code to receive a code.' });
+        setStatusError('Please enter your phone number with country code (e.g. +251902452700).');
+        return;
+      }
+      if (!isValidPhoneFormat(trimmedPhone)) {
+        setFieldErrors({ phone: 'Enter a valid phone number with country code (e.g. +251902452700).' });
+        setStatusError('Enter a valid phone number with country code.');
+        return;
+      }
+    }
+    setBusy(true);
+    try {
+      const res = await fetch('/api/auth/verify-email/resend', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: targetEmail,
+          method,
+          ...(method !== 'email' ? { phone: trimmedPhone } : {}),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        if (data.errors) setFieldErrors(data.errors);
+        setStatusError(data.message || 'Unable to send verification code.');
+        return;
+      }
+      if (typeof data.channelConfigured === 'boolean') {
+        setVerifyChannelConfigured(data.channelConfigured);
+      }
+      if (typeof data.liveMailConfigured === 'boolean') {
+        setVerifyLiveMail(data.liveMailConfigured);
+      }
+      setStatusSuccess(
+        data.message || 'If an unverified account matches that email, a new verification message has been sent.'
+      );
+    } catch {
+      setStatusError('Network error while sending verification.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleVerifyOtpSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    clearFeedback();
+    const cleanCode = verifyOtpInput.replace(/\D/g, '');
+    if (cleanCode.length !== 6) {
+      setStatusError('Enter the 6-digit verification code.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch('/api/auth/verify-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: pendingVerifyEmail.trim().toLowerCase(),
+          code: cleanCode,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.user || !data.token) {
+        setStatusError(data.message || 'Verification code is invalid or expired.');
+        return;
+      }
+      onAuthSuccess(data.user, data.token);
+    } catch {
+      setStatusError('Network error while verifying code.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleVerifyTokenSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    clearFeedback();
+    let raw = verifyTokenInput.trim();
+    if (!raw) {
+      setStatusError('Paste the verification link or code from your email.');
+      return;
+    }
+    // Extract ?verify= token if user pasted the full verification URL
+    try {
+      if (raw.includes('verify=')) {
+        const parsed = new URL(raw.startsWith('http') ? raw : `http://localhost${raw.startsWith('/') ? '' : '/'}${raw}`);
+        const extracted = parsed.searchParams.get('verify');
+        if (extracted) raw = extracted.trim();
+      }
+    } catch {
+      // Fall back to raw token string
+    }
+    setBusy(true);
+    try {
+      const res = await fetch('/api/auth/verify-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: raw }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.user || !data.token) {
+        setStatusError(data.message || 'Verification link or token is invalid or expired.');
+        return;
+      }
+      onAuthSuccess(data.user, data.token);
+    } catch {
+      setStatusError('Network error while verifying email.');
     } finally {
       setBusy(false);
     }
@@ -351,6 +559,7 @@ export function EntryAccessGate({
   const headingByView: Record<FormView, string> = {
     login: 'Get Started',
     signup: 'Create a Yara account',
+    'verify-email': 'Verify your account',
     magic: 'Email sign-in link',
     reset: resetTokenFromUrl ? 'Set new password' : 'Reset password',
     guest: 'Message Yara',
@@ -439,7 +648,7 @@ export function EntryAccessGate({
               value={loginForm.email}
               onChange={(e) => setLoginForm({ ...loginForm, email: e.target.value })}
               placeholder="you@example.com"
-              className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
+              className="w-full min-h-[42px] px-3.5 py-2 text-base bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
             />
             {fieldErrors.email && <p className="text-xs text-red-700">{fieldErrors.email}</p>}
           </div>
@@ -466,7 +675,7 @@ export function EntryAccessGate({
               value={loginForm.password}
               onChange={(e) => setLoginForm({ ...loginForm, password: e.target.value })}
               placeholder="Enter your password"
-              className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
+              className="w-full min-h-[42px] px-3.5 py-2 text-base bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
             />
             {fieldErrors.password && <p className="text-xs text-red-700">{fieldErrors.password}</p>}
           </div>
@@ -542,7 +751,7 @@ export function EntryAccessGate({
               value={signupForm.fullName}
               onChange={(e) => setSignupForm({ ...signupForm, fullName: e.target.value })}
               placeholder="Hanna Girma"
-              className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
+              className="w-full min-h-[42px] px-3.5 py-2 text-base bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
             />
             {fieldErrors.fullName && <p className="text-xs text-red-700">{fieldErrors.fullName}</p>}
           </div>
@@ -559,9 +768,74 @@ export function EntryAccessGate({
               value={signupForm.email}
               onChange={(e) => setSignupForm({ ...signupForm, email: e.target.value })}
               placeholder="hanna@company.et"
-              className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
+              className="w-full min-h-[42px] px-3.5 py-2 text-base bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
             />
             {fieldErrors.email && <p className="text-xs text-red-700">{fieldErrors.email}</p>}
+          </div>
+
+          <fieldset className="space-y-1.5">
+            <legend className="block text-xs font-medium text-slate-700">
+              Verification method
+            </legend>
+            <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Verification method">
+              {(
+                [
+                  { id: 'email', label: 'Email', Icon: Mail },
+                  { id: 'sms', label: 'SMS', Icon: Smartphone },
+                  { id: 'whatsapp', label: 'WhatsApp', Icon: MessageCircle },
+                ] as const
+              ).map(({ id, label, Icon }) => {
+                const active = signupForm.verificationMethod === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    data-testid={`signup-method-${id}`}
+                    onClick={() => {
+                      setSignupForm({ ...signupForm, verificationMethod: id });
+                      if (fieldErrors.phone && id === 'email') {
+                        const nextErrors = { ...fieldErrors };
+                        delete nextErrors.phone;
+                        setFieldErrors(nextErrors);
+                      }
+                    }}
+                    className={`min-h-[42px] px-2.5 py-2 rounded-lg border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#003B8E] text-white border-[#003B8E]'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </fieldset>
+
+          <div className="space-y-1.5">
+            <label htmlFor="signup-phone" className="block text-xs font-medium text-slate-700">
+              Phone number{' '}
+              {signupForm.verificationMethod === 'email' ? (
+                <span className="text-slate-500 font-normal">(optional)</span>
+              ) : (
+                <span className="text-red-700 font-semibold">*</span>
+              )}
+            </label>
+            <input
+              id="signup-phone"
+              data-testid="signup-phone"
+              type="tel"
+              autoComplete="tel"
+              required={signupForm.verificationMethod !== 'email'}
+              value={signupForm.phone}
+              onChange={(e) => setSignupForm({ ...signupForm, phone: e.target.value })}
+              placeholder="+251902452700"
+              className="w-full min-h-[42px] px-3.5 py-2 text-base bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
+            />
+            {fieldErrors.phone && <p className="text-xs text-red-700">{fieldErrors.phone}</p>}
           </div>
 
           <div className="space-y-1.5">
@@ -576,19 +850,217 @@ export function EntryAccessGate({
               value={signupForm.password}
               onChange={(e) => setSignupForm({ ...signupForm, password: e.target.value })}
               placeholder="Create a password"
-              className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
+              className="w-full min-h-[42px] px-3.5 py-2 text-base bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
             />
             {fieldErrors.password && <p className="text-xs text-red-700">{fieldErrors.password}</p>}
+          </div>
+
+          <div className="space-y-1.5">
+            <label
+              htmlFor="signup-confirmPassword"
+              className="block text-xs font-medium text-slate-700"
+            >
+              Confirm password
+            </label>
+            <input
+              id="signup-confirmPassword"
+              data-testid="signup-confirm-password"
+              type="password"
+              autoComplete="new-password"
+              required
+              value={signupForm.confirmPassword}
+              onChange={(e) => setSignupForm({ ...signupForm, confirmPassword: e.target.value })}
+              placeholder="Re-enter your password"
+              className="w-full min-h-[42px] px-3.5 py-2 text-base bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
+            />
+            {fieldErrors.confirmPassword && (
+              <p className="text-xs text-red-700">{fieldErrors.confirmPassword}</p>
+            )}
           </div>
 
           <button
             type="submit"
             disabled={busy}
+            data-testid="signup-submit"
             className="w-full min-h-[44px] px-6 py-2.5 text-sm font-semibold text-white bg-[#003B8E] hover:bg-[#002B6B] rounded-lg transition-colors cursor-pointer disabled:opacity-60"
           >
             {busy ? 'Creating account...' : 'Create account'}
           </button>
         </form>
+      )}
+
+      {/* Account Verification Required (Email, SMS, or WhatsApp) */}
+      {view === 'verify-email' && (
+        <div data-testid="verify-email-gate" className="space-y-4">
+          <div className="grid grid-cols-3 gap-2" role="tablist" aria-label="Choose verification channel">
+            {(
+              [
+                { id: 'email', label: 'Email', Icon: Mail },
+                { id: 'sms', label: 'SMS', Icon: Smartphone },
+                { id: 'whatsapp', label: 'WhatsApp', Icon: MessageCircle },
+              ] as const
+            ).map(({ id, label, Icon }) => {
+              const active = pendingVerifyMethod === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  data-testid={`verify-channel-${id}`}
+                  onClick={() => {
+                    setPendingVerifyMethod(id);
+                    clearFeedback();
+                  }}
+                  className={`min-h-[40px] px-2.5 py-2 rounded-lg border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[#003B8E] text-white border-[#003B8E]'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-4 text-xs sm:text-sm text-slate-800 space-y-1.5 leading-relaxed">
+            {pendingVerifyMethod === 'email' ? (
+              <>
+                <p>
+                  Verify your account{' '}
+                  {pendingVerifyEmail && (
+                    <strong className="font-mono text-[#002B6B] break-all">
+                      {pendingVerifyEmail}
+                    </strong>
+                  )}{' '}
+                  before accessing Yara.
+                </p>
+                <p className="text-xs text-slate-600">
+                  {verifyLiveMail === false
+                    ? 'Open the verification link from the server outbox (or ask a store admin) — or paste the link/token below.'
+                    : 'Click the verification link sent to your inbox, or paste the link/token below.'}
+                </p>
+              </>
+            ) : (
+              <>
+                <p>
+                  Enter the 6-digit{' '}
+                  <strong>{pendingVerifyMethod === 'whatsapp' ? 'WhatsApp' : 'SMS'}</strong> code
+                  for{' '}
+                  <strong
+                    className={`font-mono text-[#002B6B] ${pendingVerifyPhone ? 'whitespace-nowrap' : 'break-all'}`}
+                  >
+                    {pendingVerifyPhone || pendingVerifyEmail}
+                  </strong>{' '}
+                  to activate your account.
+                </p>
+                <p className="text-xs text-slate-600">
+                  {verifyChannelConfigured === false
+                    ? `Live ${pendingVerifyMethod === 'whatsapp' ? 'WhatsApp' : 'SMS'} delivery is not configured yet — retrieve the 6-digit code from the admin outbox. Codes expire in 10 minutes.`
+                    : `Codes expire in 10 minutes. Switch channels anytime above.`}
+                </p>
+              </>
+            )}
+          </div>
+
+          {pendingVerifyMethod === 'email' ? (
+            <form onSubmit={handleVerifyTokenSubmit} noValidate className="space-y-3">
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="verify-token-input"
+                  className="block text-xs font-medium text-slate-700"
+                >
+                  Verification link or token
+                </label>
+                <input
+                  id="verify-token-input"
+                  data-testid="verify-token-input"
+                  type="text"
+                  value={verifyTokenInput}
+                  onChange={(e) => setVerifyTokenInput(e.target.value)}
+                  placeholder="Paste verification link or token"
+                  className="w-full min-h-[42px] px-3.5 py-2 text-base font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
+                />
+              </div>
+
+              <button
+                type="submit"
+                data-testid="verify-token-submit"
+                disabled={busy}
+                className="w-full min-h-[44px] px-6 py-2.5 text-sm font-semibold text-white bg-[#003B8E] hover:bg-[#002B6B] rounded-lg transition-colors cursor-pointer disabled:opacity-60"
+              >
+                {busy ? 'Verifying...' : 'Verify email & continue'}
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={handleVerifyOtpSubmit} noValidate className="space-y-3">
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="verify-phone-input"
+                  className="block text-xs font-medium text-slate-700"
+                >
+                  Phone number (with country code)
+                </label>
+                <input
+                  id="verify-phone-input"
+                  data-testid="verify-phone-input"
+                  type="tel"
+                  value={pendingVerifyPhone}
+                  onChange={(e) => setPendingVerifyPhone(e.target.value)}
+                  placeholder="+251902452700"
+                  className="w-full min-h-[42px] px-3.5 py-2 text-base font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
+                />
+                {fieldErrors.phone && <p className="text-xs text-red-700">{fieldErrors.phone}</p>}
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="verify-otp-input"
+                  className="block text-xs font-medium text-slate-700"
+                >
+                  6-digit verification code
+                </label>
+                <input
+                  id="verify-otp-input"
+                  data-testid="verify-otp-input"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  value={verifyOtpInput}
+                  onChange={(e) => setVerifyOtpInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="000000"
+                  className="w-full min-h-[44px] px-3.5 py-2 text-base font-mono tracking-[0.35em] text-center bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
+                />
+              </div>
+
+              <button
+                type="submit"
+                data-testid="verify-otp-submit"
+                disabled={busy}
+                className="w-full min-h-[44px] px-6 py-2.5 text-sm font-semibold text-white bg-[#003B8E] hover:bg-[#002B6B] rounded-lg transition-colors cursor-pointer disabled:opacity-60"
+              >
+                {busy ? 'Verifying...' : 'Verify code & continue'}
+              </button>
+            </form>
+          )}
+
+          <button
+            type="button"
+            data-testid="resend-verification-btn"
+            disabled={busy}
+            onClick={() => void handleResendVerification()}
+            className="w-full min-h-[42px] px-4 py-2 text-xs sm:text-sm font-medium text-[#003B8E] bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer disabled:opacity-60"
+          >
+            {pendingVerifyMethod === 'whatsapp'
+              ? 'Send / resend WhatsApp code'
+              : pendingVerifyMethod === 'sms'
+                ? 'Send / resend SMS code'
+                : 'Resend verification email'}
+          </button>
+        </div>
       )}
 
       {/* Email Magic Link */}
@@ -605,7 +1077,7 @@ export function EntryAccessGate({
               value={magicEmail}
               onChange={(e) => setMagicEmail(e.target.value)}
               placeholder="you@example.com"
-              className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
+              className="w-full min-h-[42px] px-3.5 py-2 text-base bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
             />
             {fieldErrors.email && <p className="text-xs text-red-700">{fieldErrors.email}</p>}
           </div>
@@ -635,7 +1107,7 @@ export function EntryAccessGate({
                   setResetConfirmForm({ ...resetConfirmForm, newPassword: e.target.value })
                 }
                 placeholder="Enter new password"
-                className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
+                className="w-full min-h-[42px] px-3.5 py-2 text-base bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
               />
               {fieldErrors.newPassword && (
                 <p className="text-xs text-red-700">{fieldErrors.newPassword}</p>
@@ -661,7 +1133,7 @@ export function EntryAccessGate({
                 value={resetEmail}
                 onChange={(e) => setResetEmail(e.target.value)}
                 placeholder="you@example.com"
-                className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
+                className="w-full min-h-[42px] px-3.5 py-2 text-base bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
               />
               {fieldErrors.email && <p className="text-xs text-red-700">{fieldErrors.email}</p>}
             </div>
@@ -689,7 +1161,7 @@ export function EntryAccessGate({
               required
               value={adminClaimForm.fullName}
               onChange={(e) => setAdminClaimForm({ ...adminClaimForm, fullName: e.target.value })}
-              className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
+              className="w-full min-h-[42px] px-3.5 py-2 text-base bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
             />
             {fieldErrors.fullName && <p className="text-xs text-red-700">{fieldErrors.fullName}</p>}
           </div>
@@ -703,7 +1175,7 @@ export function EntryAccessGate({
               required
               value={adminClaimForm.email}
               onChange={(e) => setAdminClaimForm({ ...adminClaimForm, email: e.target.value })}
-              className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
+              className="w-full min-h-[42px] px-3.5 py-2 text-base bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
             />
             {fieldErrors.email && <p className="text-xs text-red-700">{fieldErrors.email}</p>}
           </div>
@@ -721,7 +1193,7 @@ export function EntryAccessGate({
               value={adminClaimForm.password}
               onChange={(e) => setAdminClaimForm({ ...adminClaimForm, password: e.target.value })}
               placeholder="Choose a strong password"
-              className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
+              className="w-full min-h-[42px] px-3.5 py-2 text-base bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
             />
             {fieldErrors.password && <p className="text-xs text-red-700">{fieldErrors.password}</p>}
           </div>
@@ -749,7 +1221,7 @@ export function EntryAccessGate({
               value={guestForm.fullName}
               onChange={(e) => setGuestForm({ ...guestForm, fullName: e.target.value })}
               placeholder="Dawit Bekele"
-              className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
+              className="w-full min-h-[42px] px-3.5 py-2 text-base bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
             />
             {fieldErrors.fullName && <p className="text-xs text-red-700">{fieldErrors.fullName}</p>}
           </div>
@@ -765,7 +1237,7 @@ export function EntryAccessGate({
               value={guestForm.email}
               onChange={(e) => setGuestForm({ ...guestForm, email: e.target.value })}
               placeholder="dawit@company.et"
-              className="w-full min-h-[42px] px-3.5 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
+              className="w-full min-h-[42px] px-3.5 py-2 text-base bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
             />
             {fieldErrors.email && <p className="text-xs text-red-700">{fieldErrors.email}</p>}
           </div>
@@ -783,7 +1255,7 @@ export function EntryAccessGate({
               value={guestForm.message}
               onChange={(e) => setGuestForm({ ...guestForm, message: e.target.value })}
               placeholder="How can we help?"
-              className="w-full px-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC] resize-none"
+              className="w-full px-3.5 py-2.5 text-base bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC] resize-none"
             />
           </div>
 

@@ -19,6 +19,43 @@ import type { OrderRecord, ProductPublicView } from './lib/types';
 
 type AccountSection = 'dashboard' | 'orders' | 'downloads' | 'conversations' | 'details';
 
+const pendingVerifyRedemptions = new Map<
+  string,
+  Promise<{ ok: boolean; data: { user?: PublicUser; token?: string; message?: string } }>
+>();
+const pendingMagicRedemptions = new Map<
+  string,
+  Promise<{ ok: boolean; data: { user?: PublicUser; token?: string; message?: string } }>
+>();
+
+function redeemVerifyTokenOnce(token: string) {
+  const existing = pendingVerifyRedemptions.get(token);
+  if (existing) return existing;
+  const promise = fetch('/api/auth/verify-email', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token }),
+  })
+    .then(async (r) => ({ ok: r.ok, data: await r.json().catch(() => ({})) }))
+    .catch(() => ({ ok: false, data: { message: 'Network error while verifying email.' } }));
+  pendingVerifyRedemptions.set(token, promise);
+  return promise;
+}
+
+function redeemMagicTokenOnce(token: string) {
+  const existing = pendingMagicRedemptions.get(token);
+  if (existing) return existing;
+  const promise = fetch('/api/auth/magic-link/redeem', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token }),
+  })
+    .then(async (r) => ({ ok: r.ok, data: await r.json().catch(() => ({})) }))
+    .catch(() => ({ ok: false, data: { message: 'Network error while redeeming magic link.' } }));
+  pendingMagicRedemptions.set(token, promise);
+  return promise;
+}
+
 function parseLocationRoute(): { page: AppPage; productSlug: string | null } {
   if (typeof window === 'undefined') {
     return { page: 'store', productSlug: null };
@@ -71,9 +108,17 @@ export default function App() {
   const [authUser, setAuthUser] = useState<PublicUser | null>(null);
   const [authToken, setAuthToken] = useState<string | null>(null);
 
-  const isAuthenticated = Boolean(authUser && authToken);
+  const isUnverifiedCustomer = Boolean(
+    authUser && authUser.role === 'customer' && !authUser.isGuest && !authUser.emailVerified
+  );
+  const isAuthenticated = Boolean(authUser && authToken && !isUnverifiedCustomer);
   const isGuest = authUser?.role === 'customer' && Boolean(authUser.isGuest);
-  const canAccessStorefront = Boolean(authUser && authToken && !isGuest);
+  const canAccessStorefront = Boolean(
+    authUser &&
+      authToken &&
+      !isGuest &&
+      (authUser.role === 'admin' || authUser.emailVerified)
+  );
 
   const {
     sessionId,
@@ -107,6 +152,12 @@ export default function App() {
   );
   const [receivedOrder, setReceivedOrder] = useState<OrderRecord | null>(null);
   const [accountSection, setAccountSection] = useState<AccountSection>('dashboard');
+  const [adminTab, setAdminTab] = useState<'dashboard' | 'messages'>(() => {
+    if (typeof window === 'undefined') return 'dashboard';
+    return new URLSearchParams(window.location.search).get('tab') === 'messages'
+      ? 'messages'
+      : 'dashboard';
+  });
 
   // Messaging routing intent state
   const [pendingProductId, setPendingProductId] = useState<string | null>(() => {
@@ -173,6 +224,13 @@ export default function App() {
       const parsed = parseLocationRoute();
       setActivePage(parsed.page);
       setActiveProductSlug(parsed.productSlug);
+      if (parsed.page === 'admin') {
+        const nextTab =
+          new URLSearchParams(window.location.search).get('tab') === 'messages'
+            ? 'messages'
+            : 'dashboard';
+        setAdminTab(nextTab);
+      }
       if (!authToken && parsed.page !== 'store' && parsed.page !== 'support') {
         setGateState({
           open: true,
@@ -205,60 +263,52 @@ export default function App() {
     const magicToken = params.get('magic');
 
     if (verifyToken) {
-      void fetch('/api/auth/verify-email', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: verifyToken }),
-      })
-        .then(async (r) => {
-          const data = await r.json();
-          if (!active) return;
-          if (r.ok && data.user) {
-            setAuthUser((prev) =>
-              prev && prev.id === data.user.id ? data.user : prev
-            );
-            setAuthBanner({
-              tone: 'success',
-              text: `Email verified for ${data.user.email}.`,
-            });
-          } else {
-            setAuthBanner({
-              tone: 'error',
-              text: data?.message || 'Email verification link expired or invalid.',
-            });
-          }
-          window.history.replaceState(null, '', '/account');
-          setActivePage('account');
-          setAccountSection('dashboard');
-        })
-        .catch(() => {});
-    } else if (magicToken) {
-      void fetch('/api/auth/magic-link/redeem', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: magicToken }),
-      })
-        .then(async (r) => {
-          const data = await r.json();
-          if (!active) return;
-          if (r.ok && data.user && data.token) {
-            setAuthUser(data.user);
+      void redeemVerifyTokenOnce(verifyToken).then(({ ok, data }) => {
+        if (!active) return;
+        if (ok && data.user) {
+          setAuthUser(data.user);
+          if (data.token) {
             setAuthToken(data.token);
-            setAuthBanner({
-              tone: 'success',
-              text: `Signed in via magic link as ${data.user.fullName}.`,
-            });
-          } else {
-            setAuthBanner({
-              tone: 'error',
-              text: data?.message || 'Magic link expired or already redeemed.',
-            });
           }
-          window.history.replaceState(null, '', '/account');
-          setActivePage('account');
+          setGateState({ open: false, role: 'customer' });
+          setAuthBanner({
+            tone: 'success',
+            text: `Email verified for ${data.user.email}. You now have full access to Yara.`,
+          });
+          window.history.replaceState(null, '', '/');
+          setActivePage('store');
           setAccountSection('dashboard');
-        })
-        .catch(() => {});
+        } else {
+          setAuthBanner({
+            tone: 'error',
+            text: data?.message || 'Email verification link expired or invalid.',
+          });
+          window.history.replaceState(null, '', '/');
+          setActivePage('store');
+          setGateState({ open: true, role: 'customer' });
+        }
+      });
+    } else if (magicToken) {
+      void redeemMagicTokenOnce(magicToken).then(({ ok, data }) => {
+        if (!active) return;
+        if (ok && data.user && data.token) {
+          setAuthUser(data.user);
+          setAuthToken(data.token);
+          setGateState({ open: false, role: 'customer' });
+          setAuthBanner({
+            tone: 'success',
+            text: `Signed in via magic link as ${data.user.fullName}.`,
+          });
+        } else {
+          setAuthBanner({
+            tone: 'error',
+            text: data?.message || 'Magic link expired or already redeemed.',
+          });
+        }
+        window.history.replaceState(null, '', '/account');
+        setActivePage('account');
+        setAccountSection('dashboard');
+      });
     }
 
     return () => {
@@ -353,8 +403,11 @@ export default function App() {
       }
 
       if (page === 'admin') {
-        if (window.location.pathname !== '/admin') {
-          window.history.pushState(null, '', '/admin');
+        const nextTab = anchorOrSlug === 'messages' ? 'messages' : 'dashboard';
+        setAdminTab(nextTab);
+        const targetUrl = nextTab === 'messages' ? '/admin?tab=messages' : '/admin';
+        if (window.location.pathname + window.location.search !== targetUrl) {
+          window.history.pushState(null, '', targetUrl);
         }
         window.scrollTo({ top: 0, behavior: 'smooth' });
         return;
@@ -519,10 +572,7 @@ export default function App() {
     [activeProductSlug, products]
   );
 
-  const supportCatalogProducts = useMemo(
-    () => products.filter((p) => p.category === 'Maintenance & Retainers'),
-    [products]
-  );
+  const supportCatalogProducts = useMemo<ProductPublicView[]>(() => [], []);
 
   const handleAddToBag = async (product: ProductPublicView) => {
     const res = await updateCartQty(product.id, product.myReservedQty + 1);
@@ -691,6 +741,7 @@ export default function App() {
             authUser={authUser}
             authToken={authToken}
             sessionId={sessionId}
+            initialTab={adminTab}
             onAuthSuccess={handleAuthSuccess}
             onLogout={handleLogout}
             onBackToServices={() => handleNavigate('store', 'top')}
@@ -773,6 +824,7 @@ export default function App() {
             )}
             <CheckoutPageView
               authUser={authUser}
+              authToken={authToken}
               items={cart?.items ?? []}
               totals={cart?.totals ?? null}
               remainingHoldSeconds={remainingHoldSeconds}
@@ -1044,16 +1096,28 @@ export default function App() {
                   </>
                 )}
                 {authUser?.role === 'admin' && (
-                  <a
-                    href="/admin"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      handleNavigate('admin');
-                    }}
-                    className="hover:text-[#003B8E] transition-colors"
-                  >
-                    Admin
-                  </a>
+                  <>
+                    <a
+                      href="/admin?tab=messages"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        handleNavigate('admin', 'messages');
+                      }}
+                      className="hover:text-[#003B8E] transition-colors"
+                    >
+                      Messages
+                    </a>
+                    <a
+                      href="/admin"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        handleNavigate('admin');
+                      }}
+                      className="hover:text-[#003B8E] transition-colors"
+                    >
+                      Admin
+                    </a>
+                  </>
                 )}
               </>
             )}

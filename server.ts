@@ -118,6 +118,13 @@ function requireCustomer(
     res.status(403).json({ code: 'FORBIDDEN', message: 'Customer account required.' });
     return null;
   }
+  if (!user.isGuest && !user.emailVerified) {
+    res.status(403).json({
+      code: 'EMAIL_NOT_VERIFIED',
+      message: 'Please verify your email address before accessing your account.',
+    });
+    return null;
+  }
   return user;
 }
 
@@ -167,6 +174,13 @@ function requireFullAccount(
     res.status(403).json({
       code: 'FORBIDDEN',
       message: 'Guests can message admin without logging in, but must sign in or sign up as a Customer to access catalog, bookings, and checkout.',
+    });
+    return null;
+  }
+  if (user.role === 'customer' && !user.emailVerified) {
+    res.status(403).json({
+      code: 'EMAIL_NOT_VERIFIED',
+      message: 'Please verify your email address before accessing the site.',
     });
     return null;
   }
@@ -306,18 +320,79 @@ async function startServer() {
     res.status(201).json(result);
   });
 
+  app.post('/api/payments/receipt', (req, res) => {
+    const authUser = requireFullAccount(req, res);
+    if (!authUser) return;
+
+    const rate = uploadRateLimiter.check(`rcpt:${authUser.id}`);
+    if (!rate.allowed) {
+      res.status(429).json({ message: 'Too many receipt uploads. Please wait a moment.' });
+      return;
+    }
+
+    uploadMiddleware.single('file')(req, res, (err: unknown) => {
+      if (err) {
+        const msg =
+          err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE'
+            ? 'Receipt exceeds the 5 MB limit.'
+            : 'Invalid receipt upload.';
+        res.status(400).json({ message: msg });
+        return;
+      }
+
+      if (!req.file) {
+        res.status(400).json({ message: 'Select a JPG, PNG, or PDF receipt (up to 5 MB).' });
+        return;
+      }
+
+      const saved = inventoryStore.savePaymentReceipt({
+        user: authUser,
+        buffer: req.file.buffer,
+        mimeType: req.file.mimetype,
+        originalFilename: req.file.originalname,
+      });
+
+      if (!saved.ok) {
+        res.status(saved.status).json({ message: saved.message });
+        return;
+      }
+
+      res.status(201).json({ ok: true, receipt: saved.receipt });
+    });
+  });
+
+  app.get('/api/payments/receipt/:receiptId', (req, res) => {
+    const authUser = requireFullAccount(req, res);
+    if (!authUser) return;
+    const found = inventoryStore.getPaymentReceiptFileForUser(req.params.receiptId, authUser);
+    if (!found.ok) {
+      res.status(found.status).json({ message: found.message });
+      return;
+    }
+    res.setHeader('Content-Type', found.meta.mimeType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader(
+      'Content-Disposition',
+      `inline; filename="${found.meta.filename.replace(/"/g, '')}"`
+    );
+    res.sendFile(found.filePath, { dotfiles: 'allow' });
+  });
+
   app.post('/api/checkout', (req, res) => {
     const authUser = requireFullAccount(req, res);
     if (!authUser) return;
     const sessionId = getSessionId(req);
-    const { paymentToken, idempotencyKey, shipping } = req.body ?? {};
+    const { paymentMethod, paymentToken, bankTransfer, idempotencyKey, shipping } = req.body ?? {};
 
     const result = inventoryStore.processCheckout({
       sessionId,
+      paymentMethod: paymentMethod === 'bank_transfer' ? 'bank_transfer' : 'card',
       paymentToken: typeof paymentToken === 'string' ? paymentToken : '',
+      bankTransfer: bankTransfer && typeof bankTransfer === 'object' ? bankTransfer : undefined,
       idempotencyKey: typeof idempotencyKey === 'string' ? idempotencyKey : '',
       shipping: shipping && typeof shipping === 'object' ? shipping : {},
       customerEmail: authUser.role === 'customer' ? authUser.email : undefined,
+      authUserId: authUser.id,
     });
 
     if (!result.ok) {
@@ -472,15 +547,19 @@ async function startServer() {
     const authUser = requireFullAccount(req, res);
     if (!authUser) return;
     const sessionId = getSessionId(req);
-    const { paymentToken, idempotencyKey, billing, shipping } = req.body ?? {};
+    const { paymentMethod, paymentToken, bankTransfer, idempotencyKey, billing, shipping } =
+      req.body ?? {};
     const resolvedBilling = billing && typeof billing === 'object' ? billing : shipping;
 
     const result = inventoryStore.processCheckout({
       sessionId,
+      paymentMethod: paymentMethod === 'bank_transfer' ? 'bank_transfer' : 'card',
       paymentToken: typeof paymentToken === 'string' ? paymentToken : '',
+      bankTransfer: bankTransfer && typeof bankTransfer === 'object' ? bankTransfer : undefined,
       idempotencyKey: typeof idempotencyKey === 'string' ? idempotencyKey : '',
       shipping: resolvedBilling && typeof resolvedBilling === 'object' ? resolvedBilling : {},
       customerEmail: authUser.role === 'customer' ? authUser.email : undefined,
+      authUserId: authUser.id,
     });
 
     if (!result.ok) {
@@ -569,9 +648,10 @@ async function startServer() {
       res.status(429).json({ message: 'Too many requests. Please try again in a minute.' });
       return;
     }
-    const { fullName, email, phone, company, password } = req.body ?? {};
+    const { fullName, email, phone, company, password, confirmPassword, verificationMethod } =
+      req.body ?? {};
     const outcome = await authStore.signupCustomer(
-      { fullName, email, phone, company, password },
+      { fullName, email, phone, company, password, confirmPassword, verificationMethod },
       getBaseUrl(req)
     );
     if (!outcome.ok) {
@@ -583,7 +663,14 @@ async function startServer() {
       return;
     }
     messagingStore.syncCustomerMetadata(outcome.user);
-    res.status(201).json({ ok: true, user: outcome.user, token: outcome.token });
+    res.status(201).json({
+      ok: true,
+      user: outcome.user,
+      verificationRequired: true,
+      verificationMethod: outcome.verificationMethod,
+      channelConfigured: outcome.channelConfigured,
+      liveMailConfigured: outcome.liveMailConfigured,
+    });
   });
 
   app.post('/api/auth/login', (req, res) => {
@@ -606,9 +693,20 @@ async function startServer() {
     const outcome = authStore.loginCustomer({ email, password });
     if (!outcome.ok) {
       res.status(outcome.status).json({
-        code: 'LOGIN_FAILED',
+        code: outcome.code ?? 'LOGIN_FAILED',
         message: outcome.message,
         errors: outcome.errors,
+        ...(outcome.code === 'EMAIL_NOT_VERIFIED'
+          ? {
+              verificationMethod: outcome.verificationMethod ?? 'email',
+              hasPhone: Boolean(outcome.phone),
+              phone: outcome.phone,
+              channelConfigured: emailService.isChannelConfigured(
+                outcome.verificationMethod ?? 'email'
+              ),
+              liveMailConfigured: emailService.isLiveMailConfigured(),
+            }
+          : {}),
       });
       return;
     }
@@ -669,9 +767,20 @@ async function startServer() {
     const outcome = authStore.loginCustomer({ email: emailStr, password });
     if (!outcome.ok) {
       res.status(outcome.status).json({
-        code: 'LOGIN_FAILED',
+        code: outcome.code ?? 'LOGIN_FAILED',
         message: outcome.message,
         errors: outcome.errors,
+        ...(outcome.code === 'EMAIL_NOT_VERIFIED'
+          ? {
+              verificationMethod: outcome.verificationMethod ?? 'email',
+              hasPhone: Boolean(outcome.phone),
+              phone: outcome.phone,
+              channelConfigured: emailService.isChannelConfigured(
+                outcome.verificationMethod ?? 'email'
+              ),
+              liveMailConfigured: emailService.isLiveMailConfigured(),
+            }
+          : {}),
       });
       return;
     }
@@ -757,25 +866,68 @@ async function startServer() {
   });
 
   app.post('/api/auth/verify-email', (req, res) => {
+    const rate = authRateLimiter.check(`verify:${getClientIp(req)}`);
+    if (!rate.allowed) {
+      res.status(429).json({ message: 'Too many verification attempts. Please wait a minute.' });
+      return;
+    }
     const outcome = authStore.verifyEmailToken(String(req.body?.token ?? ''));
     if (!outcome.ok) {
       res.status(outcome.status).json({ message: outcome.message });
       return;
     }
     messagingStore.syncCustomerMetadata(outcome.user);
-    res.json({ ok: true, user: outcome.user });
+    res.json({ ok: true, user: outcome.user, token: outcome.token });
+  });
+
+  app.post('/api/auth/verify-otp', (req, res) => {
+    const rate = authRateLimiter.check(`verify-otp:${getClientIp(req)}`);
+    if (!rate.allowed) {
+      res.status(429).json({ message: 'Too many verification attempts. Please wait a minute.' });
+      return;
+    }
+    const outcome = authStore.verifyOtpCode({
+      email: typeof req.body?.email === 'string' ? req.body.email : undefined,
+      code: typeof req.body?.code === 'string' ? req.body.code : undefined,
+    });
+    if (!outcome.ok) {
+      res.status(outcome.status).json({ message: outcome.message });
+      return;
+    }
+    messagingStore.syncCustomerMetadata(outcome.user);
+    res.json({ ok: true, user: outcome.user, token: outcome.token });
   });
 
   app.post('/api/auth/verify-email/resend', async (req, res) => {
-    const customer = requireCustomer(req, res);
-    if (!customer) return;
-    const outcome = await authStore.requestEmailVerification(customer.id, getBaseUrl(req));
+    const rate = authRateLimiter.check(`verify-resend:${getClientIp(req)}`);
+    if (!rate.allowed) {
+      res.status(429).json({ message: 'Too many requests. Please try again in a minute.' });
+      return;
+    }
+    const requestedMethod =
+      req.body?.method === 'sms' || req.body?.method === 'whatsapp' ? req.body.method : 'email';
+    const requestedPhone = typeof req.body?.phone === 'string' ? req.body.phone : undefined;
+    const authed = getAuthenticatedUser(req);
+    const targetEmail =
+      authed && authed.role === 'customer' && !authed.isGuest
+        ? authed.email
+        : typeof req.body?.email === 'string'
+          ? req.body.email
+          : undefined;
+    const outcome = await authStore.requestVerificationCode({
+      email: targetEmail,
+      method: requestedMethod,
+      phone: requestedPhone,
+      baseUrl: getBaseUrl(req),
+    });
     if (!outcome.ok) {
-      res.status(400).json({ message: outcome.message });
+      res.status(outcome.status).json({ message: outcome.message, errors: outcome.errors });
       return;
     }
     res.json({
       ok: true,
+      method: outcome.method,
+      channelConfigured: outcome.channelConfigured,
       message: outcome.message,
       liveMailConfigured: emailService.isLiveMailConfigured(),
     });

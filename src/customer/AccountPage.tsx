@@ -16,6 +16,7 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { NotificationBell } from '../components/NotificationBell';
+import { ReceiptViewerButton } from '../components/ReceiptViewerButton';
 import { useRealtimeChat, playSoftNotificationSound } from '../hooks/useRealtimeChat';
 import type { PublicUser } from '../lib/auth';
 import type { ContactInquiryRecord } from '../lib/contact';
@@ -780,6 +781,37 @@ export function AccountPage({
                         </div>
                       ))}
                     </div>
+
+                    {selectedOrder.payment && (
+                      <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
+                        <div className="space-y-0.5">
+                          <p>
+                            Payment:{' '}
+                            <strong className="text-slate-900">
+                              {selectedOrder.payment.method === 'bank_transfer'
+                                ? selectedOrder.paymentMethodTitle ||
+                                  `Bank Transfer — ${selectedOrder.payment.bankChannel ?? selectedOrder.payment.brand}`
+                                : `${selectedOrder.payment.brand} •••• ${selectedOrder.payment.last4}`}
+                            </strong>
+                          </p>
+                          {selectedOrder.payment.transferReference && (
+                            <p>
+                              Reference:{' '}
+                              <span className="font-mono font-semibold text-slate-900">
+                                {selectedOrder.payment.transferReference}
+                              </span>
+                            </p>
+                          )}
+                        </div>
+                        {selectedOrder.payment.receipt && (
+                          <ReceiptViewerButton
+                            receipt={selectedOrder.payment.receipt}
+                            authToken={authToken}
+                            compact
+                          />
+                        )}
+                      </div>
+                    )}
 
                     {selectedOrder.orderNotes && selectedOrder.orderNotes.length > 0 && (
                       <div className="pt-3 border-t border-slate-100 space-y-2">

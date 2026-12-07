@@ -23,12 +23,18 @@ import {
   Users,
 } from 'lucide-react';
 import { NotificationBell } from '../components/NotificationBell';
+import { ReceiptViewerButton } from '../components/ReceiptViewerButton';
 import { useRealtimeChat, playSoftNotificationSound } from '../hooks/useRealtimeChat';
 import {
   validateAdminClaimInput,
   validateNewServiceInput,
   type PublicUser,
 } from '../lib/auth';
+import {
+  buildCustomerSummaries,
+  filterCustomerSummaries,
+  type CustomerStatusFilter,
+} from '../lib/customers';
 import {
   formatCurrency,
   FREE_SHIPPING_THRESHOLD_CENTS,
@@ -72,6 +78,7 @@ interface AdminPageProps {
   authUser: PublicUser | null;
   authToken: string | null;
   sessionId: string;
+  initialTab?: 'dashboard' | 'messages';
   onAuthSuccess: (user: PublicUser, token: string) => void;
   onLogout: () => void;
   onBackToServices: () => void;
@@ -80,12 +87,12 @@ interface AdminPageProps {
 }
 
 const SERVICE_CATEGORIES: ProductCategory[] = [
-  'Software & Web Apps',
-  'Browser Extensions & Plugins',
-  'APIs, Cloud & Integrations',
-  'AI Systems & Automations',
-  'UI/UX & Productivity Systems',
-  'Maintenance & Retainers',
+  'Web Applications',
+  'Mobile Applications',
+  'Ecommerce Applications',
+  'SMS (Student Management Systems)',
+  'HMS (Hospital Management Systems)',
+  'HRMS (Human Resource Management System)',
 ];
 
 const ORDER_STATUS_OPTIONS: WooOrderStatus[] = [
@@ -117,12 +124,12 @@ function computeFallbackAnalytics(
   services: ProductPublicView[]
 ): WooAnalyticsSummary {
   const categoryCounts: Record<ProductCategory, number> = {
-    'Software & Web Apps': 0,
-    'Browser Extensions & Plugins': 0,
-    'APIs, Cloud & Integrations': 0,
-    'AI Systems & Automations': 0,
-    'UI/UX & Productivity Systems': 0,
-    'Maintenance & Retainers': 0,
+    'Web Applications': 0,
+    'Mobile Applications': 0,
+    'Ecommerce Applications': 0,
+    'SMS (Student Management Systems)': 0,
+    'HMS (Hospital Management Systems)': 0,
+    'HRMS (Human Resource Management System)': 0,
   };
   let openSlots = 0;
   for (const svc of services) {
@@ -173,6 +180,7 @@ export function AdminPage({
   authUser,
   authToken,
   sessionId,
+  initialTab,
   onAuthSuccess,
   onLogout,
   onBackToServices,
@@ -207,7 +215,13 @@ export function AdminPage({
     | 'extensions'
     | 'settings'
     | 'emails'
-  >('dashboard');
+  >(() => initialTab ?? 'dashboard');
+
+  useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab]);
 
   const [services, setServices] = useState<ProductPublicView[]>([]);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
@@ -238,6 +252,11 @@ export function AdminPage({
     deliverableUrl: '',
   });
   const [orderBusy, setOrderBusy] = useState(false);
+
+  // Customers Filter & Detail Selection State
+  const [customerSearch, setCustomerSearch] = useState('');
+  const [customerStatusFilter, setCustomerStatusFilter] = useState<CustomerStatusFilter>('all');
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
 
   // Filters for Messages Inbox
   const [searchQuery, setSearchQuery] = useState('');
@@ -908,6 +927,25 @@ export function AdminPage({
   const needsFirstRunClaim =
     adminStatus !== null && !adminStatus.envConfigured && !adminStatus.adminClaimed;
 
+  const customerSummaries = useMemo(
+    () => buildCustomerSummaries(customers, orders),
+    [customers, orders]
+  );
+
+  const filteredCustomers = useMemo(
+    () => filterCustomerSummaries(customerSummaries, customerSearch, customerStatusFilter),
+    [customerSummaries, customerSearch, customerStatusFilter]
+  );
+
+  const selectedCustomer = useMemo(
+    () =>
+      filteredCustomers.find((c) => c.id === selectedCustomerId) ??
+      customerSummaries.find((c) => c.id === selectedCustomerId) ??
+      filteredCustomers[0] ??
+      null,
+    [filteredCustomers, customerSummaries, selectedCustomerId]
+  );
+
   const sidebarItems: Array<{
     key: typeof activeTab;
     label: string;
@@ -917,7 +955,7 @@ export function AdminPage({
     { key: 'dashboard', label: 'Home & Analytics', icon: Home },
     { key: 'orders', label: 'Orders', count: orders.length, icon: ClipboardList },
     { key: 'services', label: 'Products & Services', count: services.length, icon: Package },
-    { key: 'customers', label: 'Customers', count: customers.length, icon: Users },
+    { key: 'customers', label: 'Customers', count: customerSummaries.length, icon: Users },
     {
       key: 'marketing',
       label: 'Marketing & Coupons',
@@ -1246,11 +1284,11 @@ export function AdminPage({
             <aside aria-label="Yara Admin navigation" className="lg:col-span-3 space-y-4">
               <div className="bg-[#002B6B] text-white rounded-2xl p-4 space-y-3">
                 <div className="px-2 pb-3 border-b border-white/15">
-                  <p className="text-[11px] uppercase tracking-wider text-blue-200 font-semibold">
+                  <p className="text-xs uppercase tracking-wider text-blue-200 font-semibold">
                     Store Manager
                   </p>
                   <p className="text-sm font-bold truncate">{authUser?.fullName}</p>
-                  <p className="text-[11px] text-blue-100/80 truncate">{authUser?.email}</p>
+                  <p className="text-xs text-blue-100/80 truncate">{authUser?.email}</p>
                 </div>
 
                 <nav className="space-y-1">
@@ -1275,7 +1313,7 @@ export function AdminPage({
                         </span>
                         {item.count !== undefined && (
                           <span
-                            className={`font-mono tabular-nums text-[11px] font-semibold shrink-0 ${
+                            className={`font-mono tabular-nums text-xs font-semibold shrink-0 ${
                               active
                                 ? 'text-[#C2410C]'
                                 : item.key === 'messages' && unreadMessagesCount > 0
@@ -1324,7 +1362,7 @@ export function AdminPage({
                         >
                           <div className="flex items-start gap-3 min-w-0">
                             <span
-                              className={`mt-0.5 w-5 h-5 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0 ${
+                              className={`mt-0.5 w-5 h-5 rounded-full flex items-center justify-center text-xs font-bold shrink-0 ${
                                 step.done
                                   ? 'bg-emerald-100 text-emerald-800'
                                   : 'bg-slate-100 text-slate-600'
@@ -1357,7 +1395,7 @@ export function AdminPage({
                       <p className="font-mono tabular-nums text-xl sm:text-2xl font-bold text-[#002B6B]">
                         {formatCurrency(summary.netSalesCents)}
                       </p>
-                      <p className="text-[11px] text-slate-500 tabular-nums">
+                      <p className="text-xs text-slate-500 tabular-nums">
                         Gross {formatCurrency(summary.grossSalesCents)}
                       </p>
                     </div>
@@ -1366,7 +1404,7 @@ export function AdminPage({
                       <p className="font-mono tabular-nums text-xl sm:text-2xl font-bold text-slate-950">
                         {summary.totalOrders}
                       </p>
-                      <p className="text-[11px] text-slate-500 tabular-nums">
+                      <p className="text-xs text-slate-500 tabular-nums">
                         {summary.processingOrders} processing · {summary.completedOrders} completed
                       </p>
                     </div>
@@ -1375,7 +1413,7 @@ export function AdminPage({
                       <p className="font-mono tabular-nums text-xl sm:text-2xl font-bold text-[#003B8E]">
                         {summary.openSlots}
                       </p>
-                      <p className="text-[11px] text-slate-500 tabular-nums">
+                      <p className="text-xs text-slate-500 tabular-nums">
                         Across {summary.totalServices} services
                       </p>
                     </div>
@@ -1384,7 +1422,7 @@ export function AdminPage({
                       <p className="font-mono tabular-nums text-xl sm:text-2xl font-bold text-[#C2410C]">
                         {unreadMessagesCount}
                       </p>
-                      <p className="text-[11px] text-slate-500 tabular-nums">
+                      <p className="text-xs text-slate-500 tabular-nums">
                         {conversations.length} active threads
                       </p>
                     </div>
@@ -1421,7 +1459,7 @@ export function AdminPage({
                                   <p className="font-semibold text-slate-950 truncate">
                                     #{ord.orderId} · {ord.shipping.fullName}
                                   </p>
-                                  <p className={`text-[11px] font-medium ${getOrderStatusColor(status)}`}>
+                                  <p className={`text-xs font-medium ${getOrderStatusColor(status)}`}>
                                     {meta.label}
                                   </p>
                                 </div>
@@ -1535,7 +1573,7 @@ export function AdminPage({
                                     <p className="text-xs font-medium text-slate-900">
                                       {order.shipping.fullName}
                                     </p>
-                                    <p className="text-[11px] text-slate-500">
+                                    <p className="text-xs text-slate-500">
                                       {order.items.map((i) => `${i.qty}× ${i.name}`).join(', ')}
                                     </p>
                                   </td>
@@ -1577,6 +1615,35 @@ export function AdminPage({
                             </span>
                           </div>
 
+                          <div className="rounded-xl border border-slate-200 bg-[#f8f9fa] p-3.5 space-y-2 text-xs">
+                            <p className="font-semibold text-slate-800">
+                              Payment:{' '}
+                              <span className="font-normal text-slate-700">
+                                {selectedOrder.payment?.method === 'bank_transfer'
+                                  ? selectedOrder.paymentMethodTitle ||
+                                    `Bank Transfer — ${selectedOrder.payment.bankChannel ?? selectedOrder.payment.brand}`
+                                  : `${selectedOrder.payment?.brand ?? 'Card'} •••• ${selectedOrder.payment?.last4 ?? '0000'}`}
+                              </span>
+                            </p>
+                            {selectedOrder.payment?.transferReference && (
+                              <p className="text-slate-600">
+                                Reference:{' '}
+                                <span className="font-mono font-semibold text-slate-900">
+                                  {selectedOrder.payment.transferReference}
+                                </span>
+                              </p>
+                            )}
+                            {selectedOrder.payment?.receipt && (
+                              <div className="pt-1">
+                                <ReceiptViewerButton
+                                  receipt={selectedOrder.payment.receipt}
+                                  authToken={authToken}
+                                  compact
+                                />
+                              </div>
+                            )}
+                          </div>
+
                           <div className="space-y-1.5">
                             <label
                               htmlFor="admin-order-status"
@@ -1602,7 +1669,7 @@ export function AdminPage({
                                 </option>
                               ))}
                             </select>
-                            <p className="text-[11px] text-slate-500">
+                            <p className="text-xs text-slate-500">
                               Setting to Cancelled or Refunded automatically returns sprint slots to open catalog capacity.
                             </p>
                           </div>
@@ -1683,7 +1750,7 @@ export function AdminPage({
                                     className="text-xs bg-slate-50 border border-slate-200 rounded-lg px-3 py-2"
                                   >
                                     <p className="text-slate-800">{n.note}</p>
-                                    <p className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
+                                    <p className="text-xs text-slate-400 mt-0.5 tabular-nums">
                                       {n.author} · {new Date(n.createdAt).toLocaleString()}
                                     </p>
                                   </li>
@@ -2012,48 +2079,286 @@ export function AdminPage({
               )}
 
               {activeTab === 'customers' && (
-                <div className="bg-white border border-slate-200 rounded-2xl overflow-x-auto">
-                  {customers.length === 0 ? (
-                    <p className="p-8 text-sm text-slate-600 text-center">
-                      No customers or guest chats have signed in yet.
+                <div data-testid="admin-customers-view" className="space-y-5">
+                  {/* Search & Status Filter Bar */}
+                  <div className="bg-white border border-slate-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex flex-1 flex-wrap items-center gap-3">
+                      <input
+                        type="search"
+                        value={customerSearch}
+                        onChange={(e) => setCustomerSearch(e.target.value)}
+                        placeholder="Search by customer name, email, phone, or company..."
+                        aria-label="Search customers"
+                        data-testid="admin-customer-search"
+                        className="flex-1 min-w-[220px] min-h-[40px] px-3 py-2 text-base sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
+                      />
+                      <select
+                        value={customerStatusFilter}
+                        onChange={(e) =>
+                          setCustomerStatusFilter(e.target.value as CustomerStatusFilter)
+                        }
+                        aria-label="Filter customers by status"
+                        data-testid="admin-customer-status-filter"
+                        className="min-h-[40px] px-3 py-2 text-base sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
+                      >
+                        <option value="all">All statuses ({customerSummaries.length})</option>
+                        <option value="with-orders">
+                          With orders ({customerSummaries.filter((c) => c.orderCount > 0).length})
+                        </option>
+                        <option value="verified">
+                          Verified ({customerSummaries.filter((c) => c.accountStatus === 'Verified').length})
+                        </option>
+                        <option value="unverified">
+                          Unverified ({customerSummaries.filter((c) => c.accountStatus === 'Unverified').length})
+                        </option>
+                        <option value="guest">
+                          Guest ({customerSummaries.filter((c) => c.accountStatus === 'Guest').length})
+                        </option>
+                      </select>
+                    </div>
+                    <p className="text-xs text-slate-500 font-mono tabular-nums whitespace-nowrap">
+                      Showing {filteredCustomers.length} of {customerSummaries.length}
                     </p>
+                  </div>
+
+                  {customerSummaries.length === 0 ? (
+                    <div className="bg-white border border-slate-200 rounded-2xl p-8 text-sm text-slate-600 text-center">
+                      No customers or guest chats have signed in yet.
+                    </div>
+                  ) : filteredCustomers.length === 0 ? (
+                    <div className="bg-white border border-slate-200 rounded-2xl p-8 text-sm text-slate-600 text-center">
+                      No customers match the current search or status filter.
+                    </div>
                   ) : (
-                    <table className="w-full text-left border-collapse">
-                      <thead>
-                        <tr className="bg-[#f8f9fa] border-b border-slate-200 text-xs font-medium text-slate-500">
-                          <th className="py-3 px-4">Customer</th>
-                          <th className="py-3 px-4">Email &amp; Status</th>
-                          <th className="py-3 px-4">Phone</th>
-                          <th className="py-3 px-4">Company</th>
-                          <th className="py-3 px-4 text-right">Joined</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 text-sm">
-                        {customers.map((c) => (
-                          <tr key={c.id}>
-                            <td className="py-3 px-4 font-semibold text-slate-950">
-                              {c.fullName}
-                              <span className="block text-xs font-normal text-slate-500">
-                                {c.isGuest ? 'Guest Chat' : 'Registered'}
-                              </span>
-                            </td>
-                            <td className="py-3 px-4 text-slate-700">
-                              <p>{c.email}</p>
-                              <p className="text-xs text-slate-500">
-                                {c.emailVerified ? 'Verified' : 'Unverified'}
+                    <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+                      <div className="xl:col-span-7 bg-white border border-slate-200 rounded-2xl overflow-x-auto">
+                        <table className="w-full text-left border-collapse">
+                          <thead>
+                            <tr className="bg-[#f8f9fa] border-b border-slate-200 text-xs font-medium text-slate-500">
+                              <th className="py-3 px-4">Name</th>
+                              <th className="py-3 px-4">Email</th>
+                              <th className="py-3 px-4 text-center">Orders</th>
+                              <th className="py-3 px-4">Status</th>
+                              <th className="py-3 px-4 text-right">Joined</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 text-sm">
+                            {filteredCustomers.map((c) => {
+                              const isSelected = selectedCustomer?.id === c.id;
+                              const latestMeta = c.latestOrderStatus
+                                ? WOO_ORDER_STATUS_META[c.latestOrderStatus]
+                                : null;
+                              const accountStatusColor =
+                                c.accountStatus === 'Verified'
+                                  ? 'text-emerald-700'
+                                  : c.accountStatus === 'Unverified'
+                                  ? 'text-[#C2410C]'
+                                  : 'text-slate-600';
+                              return (
+                                <tr
+                                  key={c.id}
+                                  onClick={() => setSelectedCustomerId(c.id)}
+                                  data-testid={`admin-customer-row-${c.id}`}
+                                  className={`cursor-pointer transition-colors ${
+                                    isSelected ? 'bg-blue-50/70' : 'hover:bg-slate-50'
+                                  }`}
+                                >
+                                  <td className="py-3 px-4 font-semibold text-slate-950">
+                                    {c.fullName}
+                                    {c.company && (
+                                      <span className="block text-xs font-normal text-slate-500">
+                                        {c.company}
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="py-3 px-4 text-slate-700 break-all text-xs sm:text-sm">
+                                    {c.email}
+                                  </td>
+                                  <td className="py-3 px-4 text-center font-mono tabular-nums">
+                                    <span className="font-bold text-[#002B6B]">{c.orderCount}</span>
+                                    {c.totalSpentCents > 0 && (
+                                      <span className="block text-xs text-slate-500 whitespace-nowrap">
+                                        {formatCurrency(c.totalSpentCents)}
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="py-3 px-4 text-xs space-y-0.5">
+                                    <span className={`block font-semibold ${accountStatusColor}`}>
+                                      {c.accountStatus}
+                                    </span>
+                                    <span
+                                      className={`block ${
+                                        c.latestOrderStatus
+                                          ? getOrderStatusColor(c.latestOrderStatus)
+                                          : 'text-slate-400'
+                                      }`}
+                                    >
+                                      {latestMeta ? `Order: ${latestMeta.label}` : 'No orders'}
+                                    </span>
+                                  </td>
+                                  <td className="py-3 px-4 text-right text-xs text-slate-500 tabular-nums whitespace-nowrap">
+                                    {new Date(c.createdAt).toLocaleDateString()}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      {/* Customer Detail Panel */}
+                      {selectedCustomer && (
+                        <aside
+                          data-testid="admin-customer-detail-panel"
+                          className="xl:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 space-y-4"
+                        >
+                          <div className="pb-3 border-b border-slate-100 flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <h3 className="text-base font-bold text-[#002B6B] truncate">
+                                {selectedCustomer.fullName}
+                              </h3>
+                              <p className="text-xs text-slate-600 break-all">
+                                {selectedCustomer.email}
                               </p>
-                            </td>
-                            <td className="py-3 px-4 font-mono text-xs text-slate-600">
-                              {c.phone || '—'}
-                            </td>
-                            <td className="py-3 px-4 text-slate-600">{c.company || '—'}</td>
-                            <td className="py-3 px-4 text-right text-xs text-slate-500 tabular-nums">
-                              {new Date(c.createdAt).toLocaleDateString()}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                            </div>
+                            <span
+                              className={`text-xs font-semibold shrink-0 ${
+                                selectedCustomer.accountStatus === 'Verified'
+                                  ? 'text-emerald-700'
+                                  : selectedCustomer.accountStatus === 'Unverified'
+                                  ? 'text-[#C2410C]'
+                                  : 'text-slate-600'
+                              }`}
+                            >
+                              {selectedCustomer.accountStatus}
+                            </span>
+                          </div>
+
+                          <dl className="grid grid-cols-2 gap-3 text-xs">
+                            <div className="bg-[#f8f9fa] border border-slate-200 rounded-xl p-3 space-y-0.5">
+                              <dt className="text-slate-500">Number of orders</dt>
+                              <dd className="text-base font-mono font-bold text-[#002B6B] tabular-nums">
+                                {selectedCustomer.orderCount}
+                              </dd>
+                            </div>
+                            <div className="bg-[#f8f9fa] border border-slate-200 rounded-xl p-3 space-y-0.5">
+                              <dt className="text-slate-500">Total spent (net)</dt>
+                              <dd className="text-base font-mono font-bold text-slate-950 tabular-nums">
+                                {formatCurrency(selectedCustomer.totalSpentCents)}
+                              </dd>
+                            </div>
+                            <div className="space-y-0.5">
+                              <dt className="text-slate-500">Account status</dt>
+                              <dd className="font-semibold text-slate-900">
+                                {selectedCustomer.isGuest
+                                  ? 'Guest'
+                                  : selectedCustomer.emailVerified
+                                  ? 'Registered · Email Verified'
+                                  : 'Registered · Unverified'}
+                              </dd>
+                            </div>
+                            <div className="space-y-0.5">
+                              <dt className="text-slate-500">Latest order status</dt>
+                              <dd
+                                className={`font-semibold ${
+                                  selectedCustomer.latestOrderStatus
+                                    ? getOrderStatusColor(selectedCustomer.latestOrderStatus)
+                                    : 'text-slate-500'
+                                }`}
+                              >
+                                {selectedCustomer.latestOrderStatus
+                                  ? WOO_ORDER_STATUS_META[selectedCustomer.latestOrderStatus].label
+                                  : 'No orders yet'}
+                              </dd>
+                            </div>
+                            <div className="space-y-0.5">
+                              <dt className="text-slate-500">Phone</dt>
+                              <dd className="font-mono text-slate-800">
+                                {selectedCustomer.phone || '—'}
+                              </dd>
+                            </div>
+                            <div className="space-y-0.5">
+                              <dt className="text-slate-500">Company</dt>
+                              <dd className="text-slate-800">
+                                {selectedCustomer.company || '—'}
+                              </dd>
+                            </div>
+                            <div className="space-y-0.5 col-span-2">
+                              <dt className="text-slate-500">Joined</dt>
+                              <dd className="text-slate-800 tabular-nums">
+                                {new Date(selectedCustomer.createdAt).toLocaleString()}
+                              </dd>
+                            </div>
+                          </dl>
+
+                          <div className="pt-3 border-t border-slate-100 space-y-2.5">
+                            <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wide">
+                              Order History ({selectedCustomer.orderCount})
+                            </h4>
+                            {selectedCustomer.orders.length === 0 ? (
+                              <p className="text-xs text-slate-500">
+                                This customer has not placed any orders yet.
+                              </p>
+                            ) : (
+                              <ul className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                                {selectedCustomer.orders.map((ord) => {
+                                  const st = normalizeWooOrderStatus(ord.status);
+                                  const meta = WOO_ORDER_STATUS_META[st];
+                                  return (
+                                    <li
+                                      key={ord.orderId}
+                                      className="rounded-xl border border-slate-200 bg-[#f8f9fa] p-3 space-y-2 text-xs"
+                                    >
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span className="font-mono font-bold text-[#002B6B]">
+                                          #{ord.orderId}
+                                        </span>
+                                        <span className={`font-semibold ${getOrderStatusColor(st)}`}>
+                                          {meta.label}
+                                        </span>
+                                      </div>
+                                      <div className="flex items-center justify-between gap-2 text-slate-600">
+                                        <span className="tabular-nums">
+                                          {new Date(ord.createdAt).toLocaleDateString()} ·{' '}
+                                          {ord.items.reduce((s, it) => s + it.qty, 0)} item(s)
+                                        </span>
+                                        <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                                          {formatCurrency(ord.totals.totalCents)}
+                                        </span>
+                                      </div>
+                                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                                        {ord.payment?.receipt ? (
+                                          <ReceiptViewerButton
+                                            receipt={ord.payment.receipt}
+                                            authToken={authToken}
+                                            compact
+                                          />
+                                        ) : (
+                                          <span className="text-slate-500">
+                                            {ord.paymentMethodTitle ||
+                                              `${ord.payment?.brand ?? 'Card'} •••• ${ord.payment?.last4 ?? '0000'}`}
+                                          </span>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setSelectedOrderId(ord.orderId);
+                                            setActiveTab('orders');
+                                          }}
+                                          className="text-xs font-semibold text-[#003B8E] hover:underline cursor-pointer"
+                                        >
+                                          Manage order →
+                                        </button>
+                                      </div>
+                                    </li>
+                                  );
+                                })}
+                              </ul>
+                            )}
+                          </div>
+                        </aside>
+                      )}
+                    </div>
                   )}
                 </div>
               )}

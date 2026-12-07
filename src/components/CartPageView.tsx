@@ -241,7 +241,7 @@ export function CartPageView({
                       <button
                         type="button"
                         onClick={() => void onRemoveCoupon()}
-                        className="text-[11px] underline cursor-pointer"
+                        className="text-xs underline cursor-pointer"
                       >
                         [Remove]
                       </button>

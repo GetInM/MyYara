@@ -34,6 +34,54 @@ test('validateCustomerSignupInput validates fields and rejects weak passwords', 
   assert.ok(bad.password);
 });
 
+test('validateCustomerSignupInput enforces confirmPassword and phone for SMS/WhatsApp verification', () => {
+  const emptyConfirm = validateCustomerSignupInput({
+    fullName: 'Hanna Girma',
+    email: 'hanna@yara.et',
+    password: 'strongpassword1',
+    confirmPassword: '',
+  });
+  assert.ok(emptyConfirm.confirmPassword);
+
+  const mismatch = validateCustomerSignupInput({
+    fullName: 'Hanna Girma',
+    email: 'hanna@yara.et',
+    password: 'strongpassword1',
+    confirmPassword: 'differentpassword',
+  });
+  assert.equal(mismatch.confirmPassword, 'Passwords do not match.');
+
+  const missingPhoneSms = validateCustomerSignupInput({
+    fullName: 'Hanna Girma',
+    email: 'hanna@yara.et',
+    password: 'strongpassword1',
+    confirmPassword: 'strongpassword1',
+    verificationMethod: 'sms',
+  });
+  assert.ok(missingPhoneSms.phone);
+
+  const missingPhoneWa = validateCustomerSignupInput({
+    fullName: 'Hanna Girma',
+    email: 'hanna@yara.et',
+    password: 'strongpassword1',
+    confirmPassword: 'strongpassword1',
+    verificationMethod: 'whatsapp',
+  });
+  assert.ok(missingPhoneWa.phone);
+
+  assert.deepEqual(
+    validateCustomerSignupInput({
+      fullName: 'Hanna Girma',
+      email: 'hanna@yara.et',
+      phone: '+251902452700',
+      password: 'strongpassword1',
+      confirmPassword: 'strongpassword1',
+      verificationMethod: 'whatsapp',
+    }),
+    {}
+  );
+});
+
 test('validateGuestChatInput, magic link, and password reset validators enforce valid inputs', () => {
   assert.deepEqual(
     validateGuestChatInput({ fullName: 'Dawit Bekele', email: 'dawit@yara.et' }),
@@ -77,14 +125,14 @@ test('validateLoginInput and validateAdminClaimInput validate required credentia
 test('validateNewServiceInput checks ETB pricing, category, and slot count', () => {
   assert.deepEqual(
     validateNewServiceInput({
-      name: 'Shopify Checkout Extension',
-      category: 'Browser Extensions & Plugins',
-      sku: 'YRA-EXT-09',
+      name: 'Multi-Vendor Ecommerce App',
+      category: 'Ecommerce Applications',
+      sku: 'YRA-ECO-09',
       edition: 'Sprint 10',
       priceEtb: 19500,
       slots: 5,
-      tagline: 'Custom Shopify checkout UI extension in ETB',
-      description: 'Built and deployed custom checkout blocks with telemetry and validation.',
+      tagline: 'Custom storefront application in ETB',
+      description: 'Built and deployed custom ecommerce storefront with Chapa and Telebirr.',
       leadTime: '7-10 days delivery',
     }),
     {}
@@ -92,7 +140,7 @@ test('validateNewServiceInput checks ETB pricing, category, and slot count', () 
 
   const badService = validateNewServiceInput({
     name: 'Ab',
-    category: 'Software & Web Apps',
+    category: 'Web Applications',
     sku: 'bad sku!',
     priceEtb: 100,
     slots: 0,
@@ -105,4 +153,15 @@ test('validateNewServiceInput checks ETB pricing, category, and slot count', () 
   assert.ok(badService.slots);
   assert.ok(badService.tagline);
   assert.ok(badService.description);
+
+  const invalidCategory = validateNewServiceInput({
+    name: 'Legacy Product',
+    category: 'Unknown Category' as never,
+    sku: 'YRA-TST-01',
+    priceEtb: 15000,
+    slots: 2,
+    tagline: 'Valid tagline for testing',
+    description: 'Valid detailed description for category validation check.',
+  });
+  assert.ok(invalidCategory.category);
 });

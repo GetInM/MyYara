@@ -47,6 +47,10 @@ class RealtimeHub {
         next(new Error('UNAUTHORIZED'));
         return;
       }
+      if (user.role === 'customer' && !user.isGuest && !user.emailVerified) {
+        next(new Error('EMAIL_NOT_VERIFIED'));
+        return;
+      }
       socket.data.user = user;
       next();
     });

@@ -166,11 +166,17 @@ export function deriveWooServiceType(
   explicit?: WooServiceType
 ): WooServiceType {
   if (explicit) return explicit;
-  if (category === 'Maintenance & Retainers') return 'subscription';
-  if (category === 'Browser Extensions & Plugins' || category === 'UI/UX & Productivity Systems') {
+  if (
+    category === 'SMS (Student Management Systems)' ||
+    category === 'HMS (Hospital Management Systems)' ||
+    category === 'HRMS (Human Resource Management System)'
+  ) {
+    return 'subscription';
+  }
+  if (category === 'Mobile Applications') {
     return 'digital';
   }
-  if (category === 'APIs, Cloud & Integrations' || category === 'AI Systems & Automations') {
+  if (category === 'Ecommerce Applications') {
     return 'integration';
   }
   return 'booking';
@@ -676,6 +682,11 @@ export function commitOrderAtomically(
 
   const orderKey = `wc_yara_${now.toString(36)}_${orderId.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
 
+  const isBankTransfer = payment.method === 'bank_transfer';
+  const bankLabel = payment.bankChannel || payment.brand || 'Bank Transfer';
+  const accountLabel = payment.bankAccountNumber ? ` (${payment.bankAccountNumber})` : '';
+  const refLabel = payment.transferReference ? ` · Ref: ${payment.transferReference}` : '';
+
   const order: OrderRecord = {
     orderId,
     orderKey,
@@ -683,8 +694,10 @@ export function commitOrderAtomically(
     sessionId,
     createdAt: now,
     updatedAt: now,
-    status: 'processing',
-    paymentMethodTitle: `${payment.brand} •••• ${payment.last4} (Tokenized Card)`,
+    status: isBankTransfer ? 'on-hold' : 'processing',
+    paymentMethodTitle: isBankTransfer
+      ? `Bank Transfer — ${bankLabel}${accountLabel}`
+      : `${payment.brand} •••• ${payment.last4} (Tokenized Card)`,
     items: orderItems,
     totals,
     shipping,
@@ -693,7 +706,9 @@ export function commitOrderAtomically(
       {
         id: `note_${now.toString(36)}_init`,
         author: 'Yara System',
-        note: `Order #${orderId} payment authorized via ${payment.brand} ending ${payment.last4}. Status set to Processing.`,
+        note: isBankTransfer
+          ? `Order #${orderId} placed via ${bankLabel} bank transfer${accountLabel}${refLabel}. Receipt uploaded (${payment.receipt?.filename || 'attached'}) — awaiting admin verification.`
+          : `Order #${orderId} payment authorized via ${payment.brand} ending ${payment.last4}. Status set to Processing.`,
         customerVisible: true,
         createdAt: now,
       },

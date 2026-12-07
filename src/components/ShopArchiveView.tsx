@@ -5,24 +5,18 @@ import {
   queryAndSortProducts,
   WOO_SERVICE_TYPE_META,
 } from '../lib/inventory';
-import type {
-  ProductCategory,
-  ProductPublicView,
-  WooServiceType,
-  WooSortOption,
+import {
+  PRODUCT_CATEGORIES,
+  type ProductCategory,
+  type ProductPublicView,
+  type WooServiceType,
+  type WooSortOption,
 } from '../lib/types';
 import { ProductCard } from './ProductCard';
 
 const HERO_IMAGE = '/src/assets/images/hero_yara_workspace_1796360625763.jpg';
 
-const SERVICE_CATEGORIES: ProductCategory[] = [
-  'Software & Web Apps',
-  'Browser Extensions & Plugins',
-  'APIs, Cloud & Integrations',
-  'AI Systems & Automations',
-  'UI/UX & Productivity Systems',
-  'Maintenance & Retainers',
-];
+const SERVICE_CATEGORIES: ProductCategory[] = [...PRODUCT_CATEGORIES];
 
 const PRICE_RANGES = [
   { id: 'all', label: 'All ETB prices', minCents: undefined, maxCents: undefined },
@@ -139,17 +133,17 @@ export function ShopArchiveView({
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
         <div className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-7 sm:p-8 flex flex-col justify-between gap-6">
           <div className="space-y-3.5">
-            <p className="text-xs font-semibold text-[#C2410C]">
+            <p className="text-xs sm:text-sm font-semibold text-[#C2410C]">
               Yara Technologies Storefront · Ethiopian Birr (ETB)
             </p>
             <h1
-              className="font-bold text-[#002B6B] tracking-tight leading-[1.1] text-balance"
-              style={{ fontSize: 'clamp(1.9rem, 3vw, 2.75rem)' }}
+              className="font-bold text-[#002B6B] tracking-tight leading-[1.12] text-balance"
+              style={{ fontSize: 'clamp(1.875rem, 3.4vw, 3rem)' }}
             >
-              Custom software &amp; extensions built to ship.
+              Custom software &amp; applications built to ship.
             </h1>
-            <p className="text-sm text-slate-600 leading-relaxed max-w-[44ch]">
-              Browse engineering services like products: filter by discipline or ETB budget, inspect full specifications, reserve live sprint slots in your cart, or message admin directly.
+            <p className="text-base text-slate-600 leading-relaxed max-w-[44ch]">
+              Browse Web, Mobile, Ecommerce, SMS, HMS &amp; HRMS platforms: filter by category or ETB budget, inspect full specifications, reserve live sprint slots in your cart, or message admin directly.
             </p>
           </div>
 
@@ -326,13 +320,13 @@ export function ShopArchiveView({
                         type="button"
                         data-testid={`filter-cat-${cat}`}
                         onClick={() => setSelectedCategory(cat)}
-                        className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer ${
+                        className={`w-full flex items-start justify-between gap-2 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer ${
                           active
                             ? 'bg-[#003B8E] text-white font-semibold'
                             : 'text-slate-700 hover:bg-slate-100'
                         }`}
                       >
-                        <span className="truncate">{cat}</span>
+                        <span className="leading-snug">{cat}</span>
                         <span className="font-mono tabular-nums opacity-80 shrink-0">
                           ({categoryCounts[cat] ?? 0})
                         </span>

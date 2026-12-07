@@ -158,14 +158,14 @@ export function CustomerChatWorkspace({
                     >
                       {conv.subject}
                     </p>
-                    <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
+                    <span className="text-xs text-slate-400 tabular-nums shrink-0">
                       {formatConversationTimestamp(conv.lastMessageAt)}
                     </span>
                   </div>
 
                   <p className="text-xs text-slate-600 line-clamp-1">{conv.lastMessagePreview}</p>
 
-                  <div className="flex items-center justify-between gap-2 pt-0.5 text-[11px]">
+                  <div className="flex items-center justify-between gap-2 pt-0.5 text-xs">
                     <span
                       className={`font-semibold ${
                         conv.status === 'resolved'
@@ -182,7 +182,7 @@ export function CustomerChatWorkspace({
                     </span>
 
                     {conv.unreadByCustomer > 0 && (
-                      <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#C2410C] text-white font-mono tabular-nums text-[10px] font-bold inline-flex items-center justify-center">
+                      <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#C2410C] text-white font-mono tabular-nums text-xs font-bold inline-flex items-center justify-center">
                         {conv.unreadByCustomer}
                       </span>
                     )}

@@ -143,7 +143,7 @@ export function MessageThreadContent({
           data-testid="thread-linked-products"
           className="shrink-0 bg-white border-b border-slate-200 px-4 py-3 space-y-2"
         >
-          <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">
+          <p className="text-xs font-semibold text-slate-500 uppercase tracking-wide">
             Linked Services ({linkedProducts.length})
           </p>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -153,7 +153,7 @@ export function MessageThreadContent({
                 className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-[#f8f9fa] px-3 py-2"
               >
                 <div className="min-w-0">
-                  <p className="text-[11px] font-mono text-slate-500 truncate">
+                  <p className="text-xs font-mono text-slate-500 truncate">
                     {prod.sku} · {prod.category}
                   </p>
                   <p className="text-xs font-semibold text-[#002B6B] truncate">{prod.name}</p>
@@ -166,7 +166,7 @@ export function MessageThreadContent({
                     <button
                       type="button"
                       onClick={() => onInspectProduct(prod.id)}
-                      className="text-[11px] font-medium text-[#003B8E] hover:underline cursor-pointer"
+                      className="text-xs font-medium text-[#003B8E] hover:underline cursor-pointer"
                     >
                       View &amp; Book
                     </button>
@@ -204,7 +204,7 @@ export function MessageThreadContent({
                   }`}
                 >
                   <div
-                    className={`flex items-center justify-between gap-4 text-[11px] mb-1 ${
+                    className={`flex items-center justify-between gap-4 text-xs mb-1 ${
                       isSelf ? 'text-blue-100' : 'text-slate-500'
                     }`}
                   >
@@ -237,7 +237,7 @@ export function MessageThreadContent({
                           : 'bg-[#f8f9fa] text-slate-900 border-slate-200'
                       }`}
                     >
-                      <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#003B8E]">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-[#003B8E]">
                         <Package className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>Recommended Service · {msg.attachedProduct.sku}</span>
                       </div>
@@ -264,7 +264,7 @@ export function MessageThreadContent({
 
                   {msg.privateDownload && (
                     <div className="mt-2.5 rounded-xl border border-orange-200 bg-orange-50 text-slate-900 p-3 space-y-1">
-                      <p className="text-[11px] font-semibold text-[#C2410C]">
+                      <p className="text-xs font-semibold text-[#C2410C]">
                         Private Deliverable Link
                       </p>
                       <p className="text-xs font-bold">{msg.privateDownload.title}</p>
@@ -284,7 +284,7 @@ export function MessageThreadContent({
                   )}
 
                   {isSelf && (
-                    <div className="mt-1.5 flex items-center justify-end gap-1 text-[10px] text-blue-100 tabular-nums">
+                    <div className="mt-1.5 flex items-center justify-end gap-1 text-xs text-blue-100 tabular-nums">
                       {msg.readAt ? (
                         <>
                           <CheckCheck className="w-3.5 h-3.5 text-orange-300" aria-hidden="true" />

@@ -4,6 +4,8 @@ import path from 'node:path';
 
 export type EmailKind =
   | 'verification'
+  | 'sms_verification'
+  | 'whatsapp_verification'
   | 'magic_link'
   | 'password_reset'
   | 'admin_alert'
@@ -17,7 +19,11 @@ export interface EmailOutboxEntry {
   kind: EmailKind;
   conversationId?: string;
   actionUrl?: string;
-  deliveryStatus: 'sent_via_resend' | 'logged_local_outbox';
+  deliveryStatus:
+    | 'sent_via_resend'
+    | 'sent_via_twilio_sms'
+    | 'sent_via_twilio_whatsapp'
+    | 'logged_local_outbox';
   createdAt: number;
 }
 
@@ -66,6 +72,28 @@ class EmailService {
 
   public isLiveMailConfigured(): boolean {
     return Boolean(process.env.RESEND_API_KEY?.trim());
+  }
+
+  public isLiveSmsConfigured(): boolean {
+    return Boolean(
+      process.env.TWILIO_ACCOUNT_SID?.trim() &&
+        process.env.TWILIO_AUTH_TOKEN?.trim() &&
+        process.env.TWILIO_SMS_FROM?.trim()
+    );
+  }
+
+  public isLiveWhatsAppConfigured(): boolean {
+    return Boolean(
+      process.env.TWILIO_ACCOUNT_SID?.trim() &&
+        process.env.TWILIO_AUTH_TOKEN?.trim() &&
+        process.env.TWILIO_WHATSAPP_FROM?.trim()
+    );
+  }
+
+  public isChannelConfigured(method: 'email' | 'sms' | 'whatsapp'): boolean {
+    if (method === 'sms') return this.isLiveSmsConfigured();
+    if (method === 'whatsapp') return this.isLiveWhatsAppConfigured();
+    return this.isLiveMailConfigured();
   }
 
   public getAdminNotifyEmail(): string {
@@ -137,6 +165,78 @@ class EmailService {
       kind: 'verification',
       actionUrl: params.verifyUrl,
     });
+  }
+
+  public async sendOtpVerification(params: {
+    channel: 'sms' | 'whatsapp';
+    toPhone: string;
+    customerEmail: string;
+    fullName: string;
+    code: string;
+  }): Promise<EmailOutboxEntry> {
+    const label = params.channel === 'whatsapp' ? 'WhatsApp' : 'SMS';
+    const body = `Hi ${params.fullName}, your Yara Technologies verification code is ${params.code}. It expires in 10 minutes.`;
+    let deliveryStatus: EmailOutboxEntry['deliveryStatus'] = 'logged_local_outbox';
+
+    const sid = process.env.TWILIO_ACCOUNT_SID?.trim();
+    const token = process.env.TWILIO_AUTH_TOKEN?.trim();
+    const fromNumber =
+      params.channel === 'whatsapp'
+        ? process.env.TWILIO_WHATSAPP_FROM?.trim()
+        : process.env.TWILIO_SMS_FROM?.trim();
+
+    if (sid && token && fromNumber) {
+      const formattedTo =
+        params.channel === 'whatsapp'
+          ? params.toPhone.startsWith('whatsapp:')
+            ? params.toPhone
+            : `whatsapp:${params.toPhone}`
+          : params.toPhone;
+      const formattedFrom =
+        params.channel === 'whatsapp'
+          ? fromNumber.startsWith('whatsapp:')
+            ? fromNumber
+            : `whatsapp:${fromNumber}`
+          : fromNumber;
+      try {
+        const res = await fetch(
+          `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}/Messages.json`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/x-www-form-urlencoded',
+              Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString('base64')}`,
+            },
+            body: new URLSearchParams({
+              To: formattedTo,
+              From: formattedFrom,
+              Body: body,
+            }).toString(),
+          }
+        );
+        if (res.ok) {
+          deliveryStatus =
+            params.channel === 'whatsapp' ? 'sent_via_twilio_whatsapp' : 'sent_via_twilio_sms';
+        }
+      } catch {
+        // Fallback to local outbox audit log
+      }
+    }
+
+    const entry: EmailOutboxEntry = {
+      id: `otp_${crypto.randomBytes(6).toString('hex')}`,
+      to: `${params.toPhone} (${params.customerEmail})`,
+      subject: `[${label} Verification] Yara Technologies OTP`,
+      text: body,
+      kind: params.channel === 'whatsapp' ? 'whatsapp_verification' : 'sms_verification',
+      deliveryStatus,
+      createdAt: Date.now(),
+    };
+
+    this.outbox.unshift(entry);
+    this.persistOutbox();
+    console.info(`[Yara ${label}] (${deliveryStatus}) -> ${params.toPhone} | OTP dispatched`);
+    return entry;
   }
 
   public async sendMagicLink(params: {

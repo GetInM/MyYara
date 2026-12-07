@@ -1,10 +1,13 @@
-export type ProductCategory =
-  | 'Software & Web Apps'
-  | 'Browser Extensions & Plugins'
-  | 'APIs, Cloud & Integrations'
-  | 'AI Systems & Automations'
-  | 'UI/UX & Productivity Systems'
-  | 'Maintenance & Retainers';
+export const PRODUCT_CATEGORIES = [
+  'Web Applications',
+  'Mobile Applications',
+  'Ecommerce Applications',
+  'SMS (Student Management Systems)',
+  'HMS (Hospital Management Systems)',
+  'HRMS (Human Resource Management System)',
+] as const;
+
+export type ProductCategory = (typeof PRODUCT_CATEGORIES)[number];
 
 export type WooStockStatus = 'instock' | 'lowstock' | 'outofstock';
 
@@ -113,7 +116,41 @@ export interface ShippingDetails {
   orderNotes?: string;
 }
 
+export type BankTransferChannel = 'CBE' | 'Telebirr';
+
+export interface BankAccountInfo {
+  channel: BankTransferChannel;
+  label: string;
+  accountNumber: string;
+  accountName: string;
+}
+
+export const COMPANY_BANK_ACCOUNTS: readonly BankAccountInfo[] = [
+  {
+    channel: 'CBE',
+    label: 'Commercial Bank of Ethiopia (CBE)',
+    accountNumber: '1000355122933',
+    accountName: 'Yara Technologies · Abdulaziz Alemu',
+  },
+  {
+    channel: 'Telebirr',
+    label: 'Telebirr',
+    accountNumber: '+251902452700',
+    accountName: 'Yara Technologies · Abdulaziz Alemu',
+  },
+] as const;
+
+export interface PaymentReceiptMeta {
+  receiptId: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  uploadedAt: number;
+  url: string;
+}
+
 export interface PaymentSummary {
+  method?: 'card' | 'bank_transfer';
   tokenId: string;
   brand: string;
   last4: string;
@@ -121,6 +158,10 @@ export interface PaymentSummary {
   expYear: string;
   cardholderName: string;
   authorizedAt: number;
+  bankChannel?: BankTransferChannel;
+  bankAccountNumber?: string;
+  transferReference?: string;
+  receipt?: PaymentReceiptMeta;
 }
 
 export interface OrderItemSnapshot {

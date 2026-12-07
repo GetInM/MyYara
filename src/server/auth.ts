@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  isValidPhoneFormat,
+  normalizePhoneForOtp,
   validateAdminClaimInput,
   validateCustomerSignupInput,
   validateGuestChatInput,
@@ -9,6 +11,7 @@ import {
   validateMagicLinkInput,
   validatePasswordResetConfirmInput,
   type PublicUser,
+  type VerificationMethod,
 } from '../lib/auth';
 import { emailService } from './email';
 
@@ -21,8 +24,13 @@ interface StoredCustomer {
   company?: string;
   isGuest?: boolean;
   emailVerified?: boolean;
+  verificationMethod?: VerificationMethod;
   verificationTokenHash?: string;
   verificationExpiresAt?: number;
+  verificationOtpHash?: string;
+  verificationOtpChannel?: 'sms' | 'whatsapp';
+  verificationOtpExpiresAt?: number;
+  verificationOtpAttempts?: number;
   magicTokenHash?: string;
   magicExpiresAt?: number;
   resetTokenHash?: string;
@@ -90,6 +98,27 @@ function verifyConstantTimeString(candidate: string, expected: string): boolean 
   return crypto.timingSafeEqual(a, b);
 }
 
+const OTP_TTL_MS = 10 * 60 * 1000;
+const MAX_OTP_ATTEMPTS = 5;
+
+function generateSixDigitOtp(): string {
+  return crypto.randomInt(100000, 1000000).toString();
+}
+
+function normalizeVerificationMethod(raw?: unknown): VerificationMethod {
+  if (raw === 'sms' || raw === 'whatsapp') return raw;
+  return 'email';
+}
+
+function clearPendingVerifications(customer: StoredCustomer): void {
+  customer.verificationTokenHash = undefined;
+  customer.verificationExpiresAt = undefined;
+  customer.verificationOtpHash = undefined;
+  customer.verificationOtpChannel = undefined;
+  customer.verificationOtpExpiresAt = undefined;
+  customer.verificationOtpAttempts = undefined;
+}
+
 function toPublicCustomer(customer: StoredCustomer): PublicUser {
   return {
     id: customer.id,
@@ -100,6 +129,7 @@ function toPublicCustomer(customer: StoredCustomer): PublicUser {
     company: customer.company,
     isGuest: Boolean(customer.isGuest),
     emailVerified: Boolean(customer.emailVerified),
+    verificationMethod: customer.verificationMethod ?? 'email',
     createdAt: customer.createdAt,
   };
 }
@@ -237,13 +267,23 @@ class AuthStore {
       phone?: string;
       company?: string;
       password?: string;
+      confirmPassword?: string;
+      verificationMethod?: VerificationMethod;
     },
     baseUrl: string
   ): Promise<
-    | { ok: true; user: PublicUser; token: string }
+    | {
+        ok: true;
+        user: PublicUser;
+        verificationRequired: true;
+        verificationMethod: VerificationMethod;
+        channelConfigured: boolean;
+        liveMailConfigured: boolean;
+      }
     | { ok: false; status: number; message: string; errors?: Record<string, string> }
   > {
-    const errors = validateCustomerSignupInput(input);
+    const method = normalizeVerificationMethod(input.verificationMethod);
+    const errors = validateCustomerSignupInput({ ...input, verificationMethod: method });
     if (Object.keys(errors).length > 0) {
       return {
         ok: false,
@@ -273,21 +313,31 @@ class AuthStore {
       };
     }
 
+    const normalizedPhone = input.phone?.trim() ? normalizePhoneForOtp(input.phone) : undefined;
     const salt = crypto.randomBytes(16).toString('hex');
-    const rawVerifyToken = crypto.randomBytes(24).toString('hex');
-    const verifyHash = hashToken(rawVerifyToken);
-    const verifyExpiresAt = Date.now() + 24 * 60 * 60 * 1000;
+    const rawVerifyToken = method === 'email' ? crypto.randomBytes(24).toString('hex') : null;
+    const rawOtpCode = method !== 'email' ? generateSixDigitOtp() : null;
 
     let customer: StoredCustomer;
     if (existing && existing.isGuest) {
       // Upgrade guest customer record smoothly while keeping their conversation history intact
       existing.fullName = input.fullName!.trim();
-      existing.phone = input.phone?.trim() || existing.phone;
+      existing.phone = normalizedPhone || existing.phone;
       existing.company = input.company?.trim() || existing.company;
       existing.isGuest = false;
       existing.emailVerified = false;
-      existing.verificationTokenHash = verifyHash;
-      existing.verificationExpiresAt = verifyExpiresAt;
+      existing.verificationMethod = method;
+      clearPendingVerifications(existing);
+      if (rawVerifyToken) {
+        existing.verificationTokenHash = hashToken(rawVerifyToken);
+        existing.verificationExpiresAt = Date.now() + 24 * 60 * 60 * 1000;
+      }
+      if (rawOtpCode && (method === 'sms' || method === 'whatsapp')) {
+        existing.verificationOtpHash = hashToken(rawOtpCode);
+        existing.verificationOtpChannel = method;
+        existing.verificationOtpExpiresAt = Date.now() + OTP_TTL_MS;
+        existing.verificationOtpAttempts = 0;
+      }
       existing.passwordSalt = salt;
       existing.passwordHash = hashPassword(input.password!, salt);
       customer = existing;
@@ -297,12 +347,18 @@ class AuthStore {
         role: 'customer',
         fullName: input.fullName!.trim(),
         email,
-        phone: input.phone?.trim() || undefined,
+        phone: normalizedPhone,
         company: input.company?.trim() || undefined,
         isGuest: false,
         emailVerified: false,
-        verificationTokenHash: verifyHash,
-        verificationExpiresAt: verifyExpiresAt,
+        verificationMethod: method,
+        verificationTokenHash: rawVerifyToken ? hashToken(rawVerifyToken) : undefined,
+        verificationExpiresAt: rawVerifyToken ? Date.now() + 24 * 60 * 60 * 1000 : undefined,
+        verificationOtpHash: rawOtpCode ? hashToken(rawOtpCode) : undefined,
+        verificationOtpChannel:
+          rawOtpCode && (method === 'sms' || method === 'whatsapp') ? method : undefined,
+        verificationOtpExpiresAt: rawOtpCode ? Date.now() + OTP_TTL_MS : undefined,
+        verificationOtpAttempts: rawOtpCode ? 0 : undefined,
         passwordSalt: salt,
         passwordHash: hashPassword(input.password!, salt),
         createdAt: Date.now(),
@@ -312,17 +368,30 @@ class AuthStore {
 
     this.persistState();
 
-    await emailService.sendEmailVerification({
-      to: customer.email,
-      fullName: customer.fullName,
-      verifyUrl: `${baseUrl}/account?verify=${encodeURIComponent(rawVerifyToken)}`,
-    });
+    if (method === 'email' && rawVerifyToken) {
+      await emailService.sendEmailVerification({
+        to: customer.email,
+        fullName: customer.fullName,
+        verifyUrl: `${baseUrl}/account?verify=${encodeURIComponent(rawVerifyToken)}`,
+      });
+    } else if ((method === 'sms' || method === 'whatsapp') && rawOtpCode && customer.phone) {
+      await emailService.sendOtpVerification({
+        channel: method,
+        toPhone: customer.phone,
+        customerEmail: customer.email,
+        fullName: customer.fullName,
+        code: rawOtpCode,
+      });
+    }
 
     const publicUser = toPublicCustomer(customer);
     return {
       ok: true,
       user: publicUser,
-      token: this.signToken(publicUser),
+      verificationRequired: true,
+      verificationMethod: method,
+      channelConfigured: emailService.isChannelConfigured(method),
+      liveMailConfigured: emailService.isLiveMailConfigured(),
     };
   }
 
@@ -396,7 +465,15 @@ class AuthStore {
     password?: string;
   }):
     | { ok: true; user: PublicUser; token: string }
-    | { ok: false; status: number; message: string; errors?: Record<string, string> } {
+    | {
+        ok: false;
+        status: number;
+        code?: 'EMAIL_NOT_VERIFIED';
+        message: string;
+        errors?: Record<string, string>;
+        verificationMethod?: VerificationMethod;
+        phone?: string;
+      } {
     const errors = validateLoginInput(input);
     if (Object.keys(errors).length > 0) {
       return {
@@ -435,6 +512,24 @@ class AuthStore {
       };
     }
 
+    if (!customer.isGuest && !customer.emailVerified) {
+      const preferredMethod = customer.verificationMethod ?? 'email';
+      const channelHint =
+        preferredMethod === 'whatsapp'
+          ? 'Enter the 6-digit code sent via WhatsApp or choose another verification method below.'
+          : preferredMethod === 'sms'
+            ? 'Enter the 6-digit code sent via SMS or choose another verification method below.'
+            : 'Check your inbox for the verification link or verify via SMS/WhatsApp below.';
+      return {
+        ok: false,
+        status: 403,
+        code: 'EMAIL_NOT_VERIFIED',
+        message: `Please verify your account before signing in. ${channelHint}`,
+        verificationMethod: preferredMethod,
+        phone: customer.phone,
+      };
+    }
+
     const publicUser = toPublicCustomer(customer);
     return {
       ok: true,
@@ -451,9 +546,12 @@ class AuthStore {
     | {
         ok: false;
         status: number;
+        code?: 'EMAIL_NOT_VERIFIED';
         message: string;
         errors?: Record<string, string>;
         needsAdminClaim?: boolean;
+        verificationMethod?: VerificationMethod;
+        phone?: string;
       } {
     const errors = validateLoginInput(input);
     if (Object.keys(errors).length > 0) {
@@ -563,6 +661,7 @@ class AuthStore {
     customer.magicExpiresAt = undefined;
     customer.isGuest = false;
     customer.emailVerified = true;
+    clearPendingVerifications(customer);
     this.persistState();
 
     const publicUser = toPublicCustomer(customer);
@@ -578,9 +677,10 @@ class AuthStore {
       return { ok: false, message: 'Customer account not found.' };
     }
     if (customer.emailVerified) {
-      return { ok: true, message: 'Your email is already verified.' };
+      return { ok: true, message: 'Your account is already verified.' };
     }
     const rawToken = crypto.randomBytes(24).toString('hex');
+    customer.verificationMethod = 'email';
     customer.verificationTokenHash = hashToken(rawToken);
     customer.verificationExpiresAt = Date.now() + 24 * 60 * 60 * 1000;
     this.persistState();
@@ -594,8 +694,106 @@ class AuthStore {
     return { ok: true, message: 'Verification email dispatched.' };
   }
 
+  public async requestVerificationCode(input: {
+    email?: string;
+    method?: VerificationMethod;
+    phone?: string;
+    baseUrl: string;
+  }): Promise<
+    | { ok: true; message: string; method: VerificationMethod; channelConfigured: boolean }
+    | { ok: false; status: number; message: string; errors?: Record<string, string> }
+  > {
+    const errors = validateMagicLinkInput({ email: input.email });
+    if (Object.keys(errors).length > 0) {
+      return { ok: false, status: 400, message: 'Enter a valid email address.', errors };
+    }
+
+    const method = normalizeVerificationMethod(input.method);
+    const providedPhoneRaw = input.phone?.trim() ?? '';
+    if (method !== 'email' && providedPhoneRaw && !isValidPhoneFormat(providedPhoneRaw)) {
+      return {
+        ok: false,
+        status: 400,
+        message: 'Enter a valid phone number with country code (e.g. +251902452700).',
+        errors: { phone: 'Enter a valid phone number with country code (e.g. +251902452700).' },
+      };
+    }
+
+    const email = input.email!.trim().toLowerCase();
+    const customer = this.state.customers.find((c) => c.email === email && !c.isGuest);
+
+    if (customer && !customer.emailVerified && !this.isReservedAdminEmail(email)) {
+      customer.verificationMethod = method;
+      if (method === 'email') {
+        const rawToken = crypto.randomBytes(24).toString('hex');
+        customer.verificationTokenHash = hashToken(rawToken);
+        customer.verificationExpiresAt = Date.now() + 24 * 60 * 60 * 1000;
+        this.persistState();
+
+        await emailService.sendEmailVerification({
+          to: customer.email,
+          fullName: customer.fullName,
+          verifyUrl: `${input.baseUrl}/account?verify=${encodeURIComponent(rawToken)}`,
+        });
+      } else {
+        const targetPhone = providedPhoneRaw
+          ? normalizePhoneForOtp(providedPhoneRaw)
+          : customer.phone
+            ? normalizePhoneForOtp(customer.phone)
+            : '';
+        if (targetPhone && isValidPhoneFormat(targetPhone)) {
+          customer.phone = targetPhone;
+          const rawOtp = generateSixDigitOtp();
+          customer.verificationOtpHash = hashToken(rawOtp);
+          customer.verificationOtpChannel = method;
+          customer.verificationOtpExpiresAt = Date.now() + OTP_TTL_MS;
+          customer.verificationOtpAttempts = 0;
+          this.persistState();
+
+          await emailService.sendOtpVerification({
+            channel: method,
+            toPhone: targetPhone,
+            customerEmail: customer.email,
+            fullName: customer.fullName,
+            code: rawOtp,
+          });
+        }
+      }
+    }
+
+    const genericLabel =
+      method === 'whatsapp'
+        ? 'WhatsApp verification code'
+        : method === 'sms'
+          ? 'SMS verification code'
+          : 'verification link';
+
+    return {
+      ok: true,
+      method,
+      channelConfigured: emailService.isChannelConfigured(method),
+      message: `If an unverified account matches that email, a new ${genericLabel} has been sent.`,
+    };
+  }
+
+  public async requestEmailVerificationByEmail(
+    emailInput: string | undefined,
+    baseUrl: string
+  ): Promise<
+    | { ok: true; message: string }
+    | { ok: false; status: number; message: string; errors?: Record<string, string> }
+  > {
+    const result = await this.requestVerificationCode({
+      email: emailInput,
+      method: 'email',
+      baseUrl,
+    });
+    if (!result.ok) return result;
+    return { ok: true, message: result.message };
+  }
+
   public verifyEmailToken(rawToken: string):
-    | { ok: true; user: PublicUser }
+    | { ok: true; user: PublicUser; token: string }
     | { ok: false; status: number; message: string } {
     const clean = rawToken.trim();
     if (!clean) {
@@ -614,10 +812,87 @@ class AuthStore {
       return { ok: false, status: 400, message: 'Verification link is invalid or expired.' };
     }
     customer.emailVerified = true;
-    customer.verificationTokenHash = undefined;
-    customer.verificationExpiresAt = undefined;
+    clearPendingVerifications(customer);
     this.persistState();
-    return { ok: true, user: toPublicCustomer(customer) };
+    const publicUser = toPublicCustomer(customer);
+    return { ok: true, user: publicUser, token: this.signToken(publicUser) };
+  }
+
+  public verifyOtpCode(input: {
+    email?: string;
+    code?: string;
+  }):
+    | { ok: true; user: PublicUser; token: string }
+    | { ok: false; status: number; message: string } {
+    const emailErrors = validateMagicLinkInput({ email: input.email });
+    if (Object.keys(emailErrors).length > 0) {
+      return { ok: false, status: 400, message: 'Enter a valid email address.' };
+    }
+    const cleanCode = (input.code ?? '').replace(/\s+/g, '');
+    if (!/^\d{6}$/.test(cleanCode)) {
+      return { ok: false, status: 400, message: 'Enter the 6-digit verification code.' };
+    }
+
+    const email = input.email!.trim().toLowerCase();
+    const customer = this.state.customers.find(
+      (c) => c.email === email && !c.isGuest && !c.emailVerified
+    );
+    if (!customer || !customer.verificationOtpHash) {
+      return { ok: false, status: 400, message: 'Invalid or expired verification code.' };
+    }
+
+    if (!customer.verificationOtpExpiresAt || customer.verificationOtpExpiresAt <= Date.now()) {
+      customer.verificationOtpHash = undefined;
+      customer.verificationOtpChannel = undefined;
+      customer.verificationOtpExpiresAt = undefined;
+      customer.verificationOtpAttempts = undefined;
+      this.persistState();
+      return {
+        ok: false,
+        status: 400,
+        message: 'Verification code expired. Please request a new code.',
+      };
+    }
+
+    const attempts = customer.verificationOtpAttempts ?? 0;
+    if (attempts >= MAX_OTP_ATTEMPTS) {
+      customer.verificationOtpHash = undefined;
+      customer.verificationOtpChannel = undefined;
+      customer.verificationOtpExpiresAt = undefined;
+      customer.verificationOtpAttempts = undefined;
+      this.persistState();
+      return {
+        ok: false,
+        status: 429,
+        message: 'Too many failed attempts. Please request a new verification code.',
+      };
+    }
+
+    const digest = hashToken(cleanCode);
+    if (!verifyConstantTimeString(digest, customer.verificationOtpHash)) {
+      const nextAttempts = attempts + 1;
+      if (nextAttempts >= MAX_OTP_ATTEMPTS) {
+        customer.verificationOtpHash = undefined;
+        customer.verificationOtpChannel = undefined;
+        customer.verificationOtpExpiresAt = undefined;
+        customer.verificationOtpAttempts = undefined;
+        this.persistState();
+        return {
+          ok: false,
+          status: 429,
+          message: 'Too many failed attempts. Please request a new verification code.',
+        };
+      }
+      customer.verificationOtpAttempts = nextAttempts;
+      this.persistState();
+      return { ok: false, status: 400, message: 'Invalid verification code.' };
+    }
+
+    customer.emailVerified = true;
+    clearPendingVerifications(customer);
+    this.persistState();
+    const publicUser = toPublicCustomer(customer);
+    return { ok: true, user: publicUser, token: this.signToken(publicUser) };
   }
 
   public verifyAuthenticatedCustomerInPreview(customerId: string): PublicUser | null {
@@ -625,8 +900,7 @@ class AuthStore {
     const customer = this.state.customers.find((c) => c.id === customerId);
     if (!customer || customer.isGuest) return null;
     customer.emailVerified = true;
-    customer.verificationTokenHash = undefined;
-    customer.verificationExpiresAt = undefined;
+    clearPendingVerifications(customer);
     this.persistState();
     return toPublicCustomer(customer);
   }
@@ -696,6 +970,7 @@ class AuthStore {
     customer.resetExpiresAt = undefined;
     customer.isGuest = false;
     customer.emailVerified = true;
+    clearPendingVerifications(customer);
     this.persistState();
 
     const publicUser = toPublicCustomer(customer);

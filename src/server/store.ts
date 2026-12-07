@@ -24,20 +24,37 @@ import {
   validateCardInput,
   validateShippingDetails,
 } from '../lib/payment';
-import type {
-  CatalogSnapshotResponse,
-  InventoryLedgerState,
-  OrderRecord,
-  PaymentSummary,
-  ProductCatalogEntry,
-  ProductCategory,
-  ProductPublicView,
-  ShippingDetails,
-  WooAnalyticsSummary,
-  WooDownloadItem,
-  WooOrderStatus,
-  WooSortOption,
+import type { PublicUser } from '../lib/auth';
+import { detectAllowedFileSignature } from '../lib/messaging';
+import {
+  COMPANY_BANK_ACCOUNTS,
+  PRODUCT_CATEGORIES,
+  type BankTransferChannel,
+  type CatalogSnapshotResponse,
+  type InventoryLedgerState,
+  type OrderRecord,
+  type PaymentReceiptMeta,
+  type PaymentSummary,
+  type ProductCatalogEntry,
+  type ProductCategory,
+  type ProductPublicView,
+  type ShippingDetails,
+  type WooAnalyticsSummary,
+  type WooDownloadItem,
+  type WooOrderStatus,
+  type WooSortOption,
 } from '../lib/types';
+
+interface StoredReceiptRecord {
+  receiptId: string;
+  ownerUserId: string;
+  ownerEmail: string;
+  filename: string;
+  storedFilename: string;
+  mimeType: string;
+  sizeBytes: number;
+  uploadedAt: number;
+}
 
 interface StoredPaymentToken {
   tokenId: string;
@@ -52,34 +69,46 @@ interface StoredPaymentToken {
   used: boolean;
 }
 
-const ALL_CATEGORIES: ProductCategory[] = [
-  'Software & Web Apps',
-  'Browser Extensions & Plugins',
-  'APIs, Cloud & Integrations',
-  'AI Systems & Automations',
-  'UI/UX & Productivity Systems',
-  'Maintenance & Retainers',
-];
+const ALL_CATEGORIES: ProductCategory[] = [...PRODUCT_CATEGORIES];
+
+const VALID_CATEGORY_SET = new Set<string>(ALL_CATEGORIES);
+
+const LEGACY_SEED_IDS = new Set<string>([
+  'chrome-extension-build',
+  'ide-cms-plugin',
+  'payment-api-integration',
+  'cloud-backend-architecture',
+  'ai-rag-workflow-suite',
+  'design-system-workspace',
+  'monthly-sla-retainer',
+]);
+
+function normalizeProductCategory(value: unknown): ProductCategory {
+  if (typeof value === 'string' && VALID_CATEGORY_SET.has(value)) {
+    return value as ProductCategory;
+  }
+  return 'Web Applications';
+}
 
 const SEED_PRODUCTS: ProductCatalogEntry[] = [
   {
     id: 'saas-platform-dev',
-    slug: 'custom-micro-saas-platform-build',
-    sku: 'YRA-SW-01',
-    name: 'Custom Micro-SaaS Platform Build',
-    category: 'Software & Web Apps',
+    slug: 'custom-micro-saas-web-application',
+    sku: 'YRA-WEB-01',
+    name: 'Custom Micro-SaaS Web Application',
+    category: 'Web Applications',
     edition: 'Sprint 04',
     priceCents: 8500000, // ETB 85,000
     regularPriceCents: 9500000,
     initialStock: 4,
     totalStock: 4,
     imageUrl: '/src/assets/images/product_dev_tools_1796360625877.jpg',
-    tagline: 'Full-stack React, TypeScript & SQL SaaS with role auth, billing & admin dashboard',
+    tagline: 'Full-stack React, TypeScript & SQL web app with role auth, billing & admin dashboard',
     description:
-      'End-to-end engineering of a production-ready multi-tenant SaaS application including role-based access control, automated billing workflows, real-time analytics views, and cloud deployment.',
+      'End-to-end engineering of a production-ready multi-tenant web application including role-based access control, automated billing workflows, real-time analytics views, and cloud deployment.',
     leadTime: '3–4 weeks delivery · Dedicated sprint',
-    deliverableLabel: 'SaaS Architecture Blueprint & Starter Repo Access',
-    deliverableUrl: 'https://yaratech.et/deliverables/yara-sw-01-starter',
+    deliverableLabel: 'Web App Architecture Blueprint & Starter Repo Access',
+    deliverableUrl: 'https://yaratech.et/deliverables/yara-web-01-starter',
     specs: [
       { label: 'Core Stack', value: 'React, TypeScript, Node.js, PostgreSQL' },
       { label: 'Included Modules', value: 'Auth, RBAC, Billing Hooks & Admin UI' },
@@ -89,202 +118,214 @@ const SEED_PRODUCTS: ProductCatalogEntry[] = [
   },
   {
     id: 'business-portal-app',
-    slug: 'inventory-and-client-portal-web-app',
-    sku: 'YRA-SW-02',
-    name: 'Inventory & Client Portal Web App',
-    category: 'Software & Web Apps',
+    slug: 'enterprise-operations-web-portal',
+    sku: 'YRA-WEB-02',
+    name: 'Enterprise Operations Web Portal',
+    category: 'Web Applications',
     edition: 'Sprint 06',
     priceCents: 4800000, // ETB 48,000
     initialStock: 5,
     totalStock: 5,
     imageUrl: '/src/assets/images/product_productivity_templates_1796360625702.jpg',
-    tagline: 'Tailored operations portal for stock control, invoicing, staff roles & reporting',
+    tagline: 'Tailored internal web portal for workflows, invoicing, staff roles & live reporting',
     description:
-      'Custom internal business software engineered for retail, logistics, or service teams requiring real-time inventory locking, automated order invoicing, and exportable financial summaries.',
+      'Custom internal web software engineered for service, logistics, or enterprise teams requiring structured approval flows, automated invoicing, role permissions, and exportable financial summaries.',
     leadTime: '2–3 weeks delivery · Team handover',
-    deliverableLabel: 'Client Portal Deployment Package & Admin Handbook',
-    deliverableUrl: 'https://yaratech.et/deliverables/yara-sw-02-portal',
+    deliverableLabel: 'Web Portal Deployment Package & Admin Handbook',
+    deliverableUrl: 'https://yaratech.et/deliverables/yara-web-02-portal',
     specs: [
       { label: 'Architecture', value: 'Responsive Web App + REST API + Ledger' },
-      { label: 'Capabilities', value: 'Stock Locks, Invoicing & Role Permissions' },
+      { label: 'Capabilities', value: 'Workflows, Invoicing & Role Permissions' },
       { label: 'Turnaround', value: '14–21 Business Days' },
       { label: 'Training', value: 'Live Team Onboarding Session Included' },
     ],
   },
   {
-    id: 'chrome-extension-build',
-    slug: 'custom-chrome-and-edge-extension-mv3',
-    sku: 'YRA-EXT-01',
-    name: 'Custom Chrome & Edge Extension (MV3)',
-    category: 'Browser Extensions & Plugins',
+    id: 'cross-platform-mobile-app',
+    slug: 'android-and-ios-business-mobile-app',
+    sku: 'YRA-MOB-01',
+    name: 'Android & iOS Business Mobile App',
+    category: 'Mobile Applications',
     edition: 'Sprint 03',
-    priceCents: 2800000, // ETB 28,000
-    regularPriceCents: 3200000,
-    initialStock: 6,
-    totalStock: 6,
-    imageUrl: null,
-    tagline: 'Manifest V3 browser extension with side panel UI, background sync & store setup',
-    description:
-      'Lightweight browser extension built on Manifest V3 featuring DOM automation content scripts, side-panel or popup workspace, encrypted local storage, OAuth login, and Web Store submission readiness.',
-    leadTime: '10–14 days delivery · Store ready',
-    deliverableLabel: 'Signed MV3 Extension Zip & Chrome Web Store Manifest',
-    deliverableUrl: 'https://yaratech.et/deliverables/yara-ext-01-mv3',
-    specs: [
-      { label: 'Standard', value: 'Manifest V3 (Chrome, Edge, Brave, Firefox)' },
-      { label: 'Components', value: 'Side Panel, Content Scripts & Service Worker' },
-      { label: 'Turnaround', value: '10–14 Business Days' },
-      { label: 'Publishing', value: 'Chrome Web Store Package & Review Prep' },
-    ],
-  },
-  {
-    id: 'ide-cms-plugin',
-    slug: 'vs-code-figma-or-cms-plugin',
-    sku: 'YRA-EXT-02',
-    name: 'VS Code, Figma or CMS Plugin',
-    category: 'Browser Extensions & Plugins',
-    edition: 'Sprint 05',
-    priceCents: 2200000, // ETB 22,000
+    priceCents: 7200000, // ETB 72,000
+    regularPriceCents: 8000000,
     initialStock: 5,
     totalStock: 5,
     imageUrl: null,
-    tagline: 'Custom workflow extension for VS Code, Figma, WordPress, or Shopify storefronts',
+    tagline: 'Cross-platform mobile app with push notifications, offline sync & store submission',
     description:
-      'Targeted plugin development extending your engineering editor, design tool, or CMS with bespoke command palettes, live external API panels, automated linting, or custom storefront widgets.',
-    leadTime: '7–10 days delivery · Full source code',
-    deliverableLabel: 'Compiled Plugin VSIX/Zip & Maintainer Guide',
-    deliverableUrl: 'https://yaratech.et/deliverables/yara-ext-02-plugin',
+      'Production Android and iOS application featuring secure authentication, offline-first caching, push notifications, clean native navigation, and complete Play Store / App Store release preparation.',
+    leadTime: '3–4 weeks delivery · Store ready',
+    deliverableLabel: 'Signed Mobile Builds (AAB/IPA) & Source Repository',
+    deliverableUrl: 'https://yaratech.et/deliverables/yara-mob-01-suite',
     specs: [
-      { label: 'Supported Hosts', value: 'VS Code, Figma, WordPress, Shopify' },
-      { label: 'Deliverables', value: 'Signed Extension Bundle + Source Repo' },
-      { label: 'Turnaround', value: '7–10 Business Days' },
+      { label: 'Platforms', value: 'Android & iOS (Cross-Platform Native)' },
+      { label: 'Components', value: 'Auth, Push Alerts, Offline Cache & API Sync' },
+      { label: 'Turnaround', value: '21–28 Business Days' },
+      { label: 'Publishing', value: 'Play Store & App Store Package Prep' },
+    ],
+  },
+  {
+    id: 'delivery-field-mobile-app',
+    slug: 'on-demand-delivery-and-field-mobile-app',
+    sku: 'YRA-MOB-02',
+    name: 'On-Demand Delivery & Field Mobile App',
+    category: 'Mobile Applications',
+    edition: 'Sprint 05',
+    priceCents: 5400000, // ETB 54,000
+    initialStock: 5,
+    totalStock: 5,
+    imageUrl: null,
+    tagline: 'Customer & rider mobile app with live order status, GPS routing & SMS alerts',
+    description:
+      'Dedicated mobile platform for dispatch, field agents, or local delivery businesses with real-time order assignment, proof-of-delivery capture, customer notifications, and manager dashboard sync.',
+    leadTime: '2–3 weeks delivery · Full source code',
+    deliverableLabel: 'Mobile Field Suite Bundle & Deployment Guide',
+    deliverableUrl: 'https://yaratech.et/deliverables/yara-mob-02-field',
+    specs: [
+      { label: 'Apps Included', value: 'Customer App + Driver/Agent App' },
+      { label: 'Capabilities', value: 'Live Status, Photo Proof & SMS Alerts' },
+      { label: 'Turnaround', value: '14–21 Business Days' },
       { label: 'Documentation', value: 'Setup, API & Maintainer Guide' },
     ],
   },
   {
-    id: 'payment-api-integration',
-    slug: 'payment-and-webhook-api-integration',
-    sku: 'YRA-API-01',
-    name: 'Payment & Webhook API Integration',
-    category: 'APIs, Cloud & Integrations',
+    id: 'ecommerce-storefront-etb',
+    slug: 'full-stack-ecommerce-storefront-etb',
+    sku: 'YRA-ECO-01',
+    name: 'Full-Stack Ecommerce Storefront (ETB)',
+    category: 'Ecommerce Applications',
     edition: 'Sprint 02',
-    priceCents: 2400000, // ETB 24,000
+    priceCents: 6200000, // ETB 62,000
     initialStock: 6,
     totalStock: 6,
-    imageUrl: null,
-    tagline: 'Secure payment checkout integration with idempotency, verification & ledger sync',
+    imageUrl: '/src/assets/images/product_creative_assets_1796360626546.jpg',
+    tagline: 'Online store with Chapa, Telebirr & card checkout, live inventory holds & coupons',
     description:
-      'Production integration of online payment gateways (card tokenization, Telebirr, Chapa, or bank transfer callbacks) with cryptographic webhook verification, idempotency protection, and receipts.',
-    leadTime: '7–10 days delivery · Sandbox verified',
-    deliverableLabel: 'Gateway SDK Wrapper & Webhook Postman Collection',
-    deliverableUrl: 'https://yaratech.et/deliverables/yara-api-01-gateway',
+      'Complete ecommerce application supporting Ethiopian Birr (ETB) pricing, cart reservation locks, coupon engine, customer account portal, order tracking, and webhook-verified payment gateways.',
+    leadTime: '2–3 weeks delivery · Payment ready',
+    deliverableLabel: 'Ecommerce Platform Package & Payment SDK Setup',
+    deliverableUrl: 'https://yaratech.et/deliverables/yara-eco-01-store',
     specs: [
-      { label: 'Gateways', value: 'Card Tokenization, Chapa, Telebirr & Webhooks' },
-      { label: 'Reliability', value: 'Idempotency Keys & Signature Checks' },
-      { label: 'Turnaround', value: '7–10 Business Days' },
-      { label: 'Verification', value: 'Automated End-to-End Test Suite' },
+      { label: 'Gateways', value: 'Chapa, Telebirr, Bank Transfer & Cards' },
+      { label: 'Core Features', value: 'Catalog, Cart Locks, Coupons & Invoices' },
+      { label: 'Turnaround', value: '14–21 Business Days' },
+      { label: 'Verification', value: 'Sandbox & End-to-End Checkout Tests' },
     ],
   },
   {
-    id: 'cloud-backend-architecture',
-    slug: 'scalable-backend-and-cloud-setup',
-    sku: 'YRA-API-02',
-    name: 'Scalable Backend & Cloud Setup',
-    category: 'APIs, Cloud & Integrations',
+    id: 'multi-vendor-marketplace',
+    slug: 'multi-vendor-and-wholesale-ecommerce-app',
+    sku: 'YRA-ECO-02',
+    name: 'Multi-Vendor & Wholesale Marketplace',
+    category: 'Ecommerce Applications',
     edition: 'Sprint 08',
-    priceCents: 3800000, // ETB 38,000
-    regularPriceCents: 4200000,
+    priceCents: 9500000, // ETB 95,000
+    regularPriceCents: 10800000,
     initialStock: 4,
     totalStock: 4,
-    imageUrl: '/src/assets/images/product_educational_course_1796360626007.jpg',
-    tagline: 'Containerized REST/GraphQL API server, automated backups, SSL & CI/CD pipeline',
+    imageUrl: null,
+    tagline: 'Multi-seller marketplace with vendor dashboards, commissions & automated payouts',
     description:
-      'Fault-tolerant backend API service featuring rate limiting, structured observability, automated encrypted database backups, Docker containerization, and zero-downtime cloud deployments.',
-    leadTime: '10–14 days delivery · CI/CD included',
-    deliverableLabel: 'Docker Compose, Terraform & CI/CD Runbook Bundle',
-    deliverableUrl: 'https://yaratech.et/deliverables/yara-api-02-cloud',
+      'Scalable marketplace application enabling independent merchants or wholesale buyers to manage listings, tiered pricing, fulfillment status, commission tracking, and centralized customer support.',
+    leadTime: '4–5 weeks delivery · Cloud ready',
+    deliverableLabel: 'Marketplace Core Repo & Vendor Onboarding Pack',
+    deliverableUrl: 'https://yaratech.et/deliverables/yara-eco-02-market',
     specs: [
-      { label: 'Runtime', value: 'Node.js / TypeScript / Docker Containers' },
-      { label: 'Infrastructure', value: 'TLS Routing, CI/CD & Scheduled Backups' },
-      { label: 'Turnaround', value: '10–14 Business Days' },
+      { label: 'Portals', value: 'Buyer Storefront, Vendor Panel & Admin' },
+      { label: 'Settlements', value: 'Commission Rules & Payout Ledgers' },
+      { label: 'Turnaround', value: '28–35 Business Days' },
       { label: 'Handoff', value: 'Architecture Diagram & Ops Runbook' },
     ],
   },
   {
-    id: 'ai-rag-workflow-suite',
-    slug: 'custom-ai-assistant-and-workflow-automation',
-    sku: 'YRA-AI-01',
-    name: 'Custom AI Assistant & Workflow Automation',
-    category: 'AI Systems & Automations',
-    edition: 'Sprint 07',
-    priceCents: 3500000, // ETB 35,000
-    initialStock: 4,
-    totalStock: 4,
-    imageUrl: '/src/assets/images/product_ai_automations_1796360625746.jpg',
-    tagline: 'Document-grounded AI Q&A assistant wired to CRM, email & operational pipelines',
+    id: 'school-sms-platform',
+    slug: 'student-management-system-sms',
+    sku: 'YRA-SMS-01',
+    name: 'Student Management System (SMS)',
+    category: 'SMS (Student Management Systems)',
+    edition: 'Release 01',
+    priceCents: 6800000, // ETB 68,000
+    initialStock: 5,
+    totalStock: 5,
+    imageUrl: '/src/assets/images/product_educational_course_1796360626007.jpg',
+    tagline: 'Complete school & college portal for admissions, attendance, grades & fee billing',
     description:
-      'Practical AI assistant grounded in your internal PDFs, manuals, and product catalog, paired with automated workflow triggers for customer support drafting, lead triage, and data extraction.',
-    leadTime: '2 weeks delivery · Guardrailed prompts',
-    deliverableLabel: 'RAG Pipeline Config & Prompt Schema Pack',
-    deliverableUrl: 'https://yaratech.et/deliverables/yara-ai-01-rag',
+      'All-in-one Student Management System covering student enrollment, class timetables, daily attendance, gradebooks, automated report cards & transcripts, tuition invoicing in ETB, and parent/teacher portals.',
+    leadTime: '2–3 weeks deployment · Custom branding',
+    deliverableLabel: 'SMS Web Suite, Database Schema & Staff Training Guide',
+    deliverableUrl: 'https://yaratech.et/deliverables/yara-sms-01-suite',
     specs: [
-      { label: 'AI Capabilities', value: 'Document Retrieval (RAG) + Structured JSON' },
-      { label: 'Automations', value: 'Email, Webhook, Slack & Sheet Pipelines' },
-      { label: 'Turnaround', value: '14 Business Days' },
-      { label: 'Safeguards', value: 'Rate Limits, Token Caps & Audit Logs' },
+      { label: 'Academic Tools', value: 'Admissions, Attendance, Exams & Transcripts' },
+      { label: 'Portals', value: 'Admin, Registrar, Teacher, Student & Parent' },
+      { label: 'Finance', value: 'ETB Tuition Billing, Receipts & Arrears' },
+      { label: 'Onboarding', value: 'Data Import & Staff Training Included' },
     ],
   },
   {
-    id: 'design-system-workspace',
-    slug: 'product-ui-ux-system-and-creative-kit',
-    sku: 'YRA-UI-01',
-    name: 'Product UI/UX System & Creative Kit',
-    category: 'UI/UX & Productivity Systems',
-    edition: 'Sprint 09',
-    priceCents: 1850000, // ETB 18,500
-    initialStock: 7,
-    totalStock: 7,
-    imageUrl: '/src/assets/images/product_creative_assets_1796360626546.jpg',
-    tagline: 'Figma design system, responsive storefront screens, brand tokens & Notion ops kit',
-    description:
-      'Cohesive visual identity and reusable Figma component library built for web and mobile products, bundled with clickable prototypes, typography scales, and an organized Notion delivery workspace.',
-    leadTime: '7–12 days delivery · Figma + Assets',
-    deliverableLabel: 'Figma Design System Tokens & Component Library',
-    deliverableUrl: 'https://yaratech.et/deliverables/yara-ui-01-kit',
-    specs: [
-      { label: 'Design System', value: 'Figma Tokens, Grids & 20+ Components' },
-      { label: 'Deliverables', value: 'Interactive Prototype, Brand Kit & Notion Ops' },
-      { label: 'Turnaround', value: '7–12 Business Days' },
-      { label: 'Accessibility', value: 'WCAG AA Contrast & Responsive Specs' },
-    ],
-  },
-  {
-    id: 'monthly-sla-retainer',
-    slug: 'monthly-engineering-retainer-and-sla',
-    sku: 'YRA-SLA-01',
-    name: 'Monthly Engineering Retainer & SLA',
-    category: 'Maintenance & Retainers',
-    edition: 'Tier 01',
-    priceCents: 3200000, // ETB 32,000
+    id: 'hospital-hms-platform',
+    slug: 'hospital-management-system-hms',
+    sku: 'YRA-HMS-01',
+    name: 'Hospital Management System (HMS)',
+    category: 'HMS (Hospital Management Systems)',
+    edition: 'Release 01',
+    priceCents: 11500000, // ETB 115,000
     initialStock: 3,
     totalStock: 3,
-    imageUrl: null,
-    tagline: '20 priority engineering hours, security patching, monitoring & team advisory',
+    imageUrl: '/src/assets/images/product_ai_automations_1796360625746.jpg',
+    tagline: 'Clinical EMR, appointments, OPD/IPD triage, lab orders, pharmacy & hospital billing',
     description:
-      'Dedicated monthly engineering allocation providing fast bug resolution, dependency and security upgrades, performance tuning, uptime checks, and direct developer consultation.',
-    leadTime: 'Active immediately · Monthly slot',
-    deliverableLabel: 'Dedicated SLA Portal & Priority Onboarding Brief',
-    deliverableUrl: 'https://yaratech.et/deliverables/yara-sla-01-onboarding',
+      'End-to-end Hospital & Clinic Management System integrating patient registration, electronic medical records (EMR), doctor scheduling, lab & radiology orders, pharmacy stock control, and insurance/cash billing.',
+    leadTime: '3–4 weeks deployment · Role-audited',
+    deliverableLabel: 'HMS Deployment Bundle & Clinical Role Handbook',
+    deliverableUrl: 'https://yaratech.et/deliverables/yara-hms-01-suite',
     specs: [
-      { label: 'Allocation', value: '20 Priority Engineering Hours / Month' },
-      { label: 'Response Time', value: 'Under 4 Business Hours SLA' },
-      { label: 'Scope', value: 'Bug Fixes, Security Patches & Feature Sprints' },
-      { label: 'Communication', value: 'Direct Developer Phone & Email Channel' },
+      { label: 'Clinical Modules', value: 'OPD/IPD, EMR, Triage, Lab & Pharmacy' },
+      { label: 'Access Control', value: 'Doctor, Nurse, Lab Tech, Pharmacist & Admin' },
+      { label: 'Billing', value: 'Cash, Credit & Insurance Claim Invoices' },
+      { label: 'Security', value: 'Audit Logs, Encrypted Backups & RBAC' },
+    ],
+  },
+  {
+    id: 'enterprise-hrms-platform',
+    slug: 'human-resource-management-system-hrms',
+    sku: 'YRA-HRMS-01',
+    name: 'Human Resource Management System (HRMS)',
+    category: 'HRMS (Human Resource Management System)',
+    edition: 'Release 01',
+    priceCents: 5800000, // ETB 58,000
+    initialStock: 5,
+    totalStock: 5,
+    imageUrl: null,
+    tagline: 'Employee records, attendance, leave approvals, Ethiopian payroll & tax slips',
+    description:
+      'Modern HRMS built for Ethiopian businesses and institutions covering employee directory, contract documents, shift & biometric attendance sync, leave approval workflows, automated ETB payroll/income-tax/pension calculation, and performance reviews.',
+    leadTime: '2 weeks deployment · Payroll ready',
+    deliverableLabel: 'HRMS Application Bundle & Payroll Formula Guide',
+    deliverableUrl: 'https://yaratech.et/deliverables/yara-hrms-01-suite',
+    specs: [
+      { label: 'Core HR', value: 'Employee Profiles, Contracts & Org Chart' },
+      { label: 'Payroll (ETB)', value: 'Income Tax, Pension, Overtime & Payslips' },
+      { label: 'Time & Leave', value: 'Attendance Logs & Multi-Step Approvals' },
+      { label: 'Self-Service', value: 'Employee Portal for Leaves & Payslips' },
     ],
   },
 ];
 
 const DATA_DIR = path.resolve(process.cwd(), '.data');
 const LEDGER_FILE = path.resolve(DATA_DIR, 'ledger.json');
+const RECEIPTS_DIR = path.resolve(DATA_DIR, 'receipts');
+const RECEIPTS_INDEX_FILE = path.resolve(RECEIPTS_DIR, 'index.json');
+
+function sanitizeReceiptDisplayName(original: string, ext: string): string {
+  const base = path
+    .basename(original || `receipt.${ext}`)
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .replace(/_+/g, '_')
+    .slice(0, 80);
+  if (!base || base === '.' || base === '..') return `receipt.${ext}`;
+  return base.toLowerCase().endsWith(`.${ext}`) ? base : `${base}.${ext}`;
+}
 
 function createInitialState(): InventoryLedgerState {
   const products: Record<string, ProductCatalogEntry> = {};
@@ -302,12 +343,120 @@ function createInitialState(): InventoryLedgerState {
 class InventoryStore {
   private state: InventoryLedgerState;
   private paymentTokens = new Map<string, StoredPaymentToken>();
+  private receipts = new Map<string, StoredReceiptRecord>();
   private subscribers = new Map<Response, string>();
   private reaperInterval: NodeJS.Timeout | null = null;
 
   constructor() {
     this.state = this.loadState();
+    this.loadReceiptsIndex();
     this.startReaper();
+  }
+
+  private loadReceiptsIndex(): void {
+    try {
+      if (!fs.existsSync(RECEIPTS_INDEX_FILE)) return;
+      const raw = fs.readFileSync(RECEIPTS_INDEX_FILE, 'utf-8');
+      const parsed = JSON.parse(raw) as StoredReceiptRecord[];
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (item && typeof item.receiptId === 'string' && /^rcpt_[a-f0-9]{24}$/.test(item.receiptId)) {
+            this.receipts.set(item.receiptId, item);
+          }
+        }
+      }
+    } catch {
+      // Ignore corrupt receipt index on boot
+    }
+  }
+
+  private persistReceiptsIndex(): void {
+    fs.mkdirSync(RECEIPTS_DIR, { recursive: true });
+    fs.writeFileSync(
+      RECEIPTS_INDEX_FILE,
+      JSON.stringify(Array.from(this.receipts.values()), null, 2),
+      'utf-8'
+    );
+  }
+
+  public savePaymentReceipt(params: {
+    user: PublicUser;
+    buffer: Buffer;
+    mimeType: string;
+    originalFilename: string;
+  }):
+    | { ok: true; receipt: PaymentReceiptMeta }
+    | { ok: false; status: number; message: string } {
+    const check = detectAllowedFileSignature(
+      params.buffer,
+      params.mimeType,
+      params.originalFilename
+    );
+    if (!check.ok) {
+      return { ok: false, status: 400, message: check.message };
+    }
+
+    const receiptId = `rcpt_${crypto.randomBytes(12).toString('hex')}`;
+    const storedFilename = `${receiptId}.${check.ext}`;
+    const resolvedPath = path.resolve(RECEIPTS_DIR, storedFilename);
+    if (!resolvedPath.startsWith(RECEIPTS_DIR + path.sep)) {
+      return { ok: false, status: 400, message: 'Invalid receipt path.' };
+    }
+
+    fs.mkdirSync(RECEIPTS_DIR, { recursive: true });
+    fs.writeFileSync(resolvedPath, params.buffer);
+
+    const safeFilename = sanitizeReceiptDisplayName(params.originalFilename, check.ext);
+    const uploadedAt = Date.now();
+    const record: StoredReceiptRecord = {
+      receiptId,
+      ownerUserId: params.user.id,
+      ownerEmail: params.user.email.toLowerCase(),
+      filename: safeFilename,
+      storedFilename,
+      mimeType: check.mimeType,
+      sizeBytes: params.buffer.length,
+      uploadedAt,
+    };
+    this.receipts.set(receiptId, record);
+    this.persistReceiptsIndex();
+
+    return {
+      ok: true,
+      receipt: {
+        receiptId,
+        filename: safeFilename,
+        mimeType: check.mimeType,
+        sizeBytes: params.buffer.length,
+        uploadedAt,
+        url: `/api/payments/receipt/${receiptId}`,
+      },
+    };
+  }
+
+  public getPaymentReceiptFileForUser(
+    receiptId: string,
+    user: PublicUser
+  ):
+    | { ok: true; filePath: string; meta: StoredReceiptRecord }
+    | { ok: false; status: number; message: string } {
+    if (!receiptId || !/^rcpt_[a-f0-9]{24}$/.test(receiptId)) {
+      return { ok: false, status: 400, message: 'Invalid receipt identifier.' };
+    }
+    const meta = this.receipts.get(receiptId);
+    if (!meta) {
+      return { ok: false, status: 404, message: 'Payment receipt not found.' };
+    }
+    const isOwner =
+      meta.ownerUserId === user.id || meta.ownerEmail === user.email.toLowerCase();
+    if (user.role !== 'admin' && !isOwner) {
+      return { ok: false, status: 403, message: 'Not authorized to view this payment receipt.' };
+    }
+    const resolvedPath = path.resolve(RECEIPTS_DIR, meta.storedFilename);
+    if (!resolvedPath.startsWith(RECEIPTS_DIR + path.sep) || !fs.existsSync(resolvedPath)) {
+      return { ok: false, status: 404, message: 'Receipt file missing on server.' };
+    }
+    return { ok: true, filePath: resolvedPath, meta };
   }
 
   private loadState(): InventoryLedgerState {
@@ -340,9 +489,16 @@ class InventoryStore {
               if (typeof persisted.description === 'string' && persisted.description.trim()) {
                 base.products[id].description = persisted.description;
               }
-            } else if (persisted && persisted.id && persisted.name && persisted.category) {
+            } else if (
+              persisted &&
+              persisted.id &&
+              !LEGACY_SEED_IDS.has(persisted.id) &&
+              persisted.name &&
+              persisted.category
+            ) {
               base.products[id] = {
                 ...persisted,
+                category: normalizeProductCategory(persisted.category),
                 slug: persisted.slug || slugifyProductName(persisted.name),
               };
             }
@@ -562,14 +718,30 @@ class InventoryStore {
 
   public processCheckout(params: {
     sessionId: string;
-    paymentToken: string;
+    paymentMethod?: 'card' | 'bank_transfer';
+    paymentToken?: string;
+    bankTransfer?: {
+      bank?: string;
+      reference?: string;
+      receiptId?: string;
+    };
     idempotencyKey: string;
     shipping: Partial<ShippingDetails>;
     customerEmail?: string;
+    authUserId?: string;
   }):
     | { ok: true; status: number; order: OrderRecord; snapshot: CatalogSnapshotResponse }
     | { ok: false; status: number; code: string; message: string; fieldErrors?: Record<string, string> } {
-    const { sessionId, paymentToken, idempotencyKey, shipping, customerEmail } = params;
+    const {
+      sessionId,
+      paymentMethod = 'card',
+      paymentToken = '',
+      bankTransfer,
+      idempotencyKey,
+      shipping,
+      customerEmail,
+      authUserId,
+    } = params;
     const now = Date.now();
 
     if (!idempotencyKey || typeof idempotencyKey !== 'string' || idempotencyKey.length < 8) {
@@ -602,25 +774,89 @@ class InventoryStore {
       };
     }
 
-    const token = this.paymentTokens.get(paymentToken);
-    if (!token || token.sessionId !== sessionId || token.used || token.expiresAt <= now) {
-      return {
-        ok: false,
-        status: 402,
-        code: 'INVALID_PAYMENT_TOKEN',
-        message: 'Payment authorization expired or invalid. Please re-enter your card details.',
+    let paymentSummary: PaymentSummary;
+    let cardTokenToConsume: StoredPaymentToken | null = null;
+
+    if (paymentMethod === 'bank_transfer') {
+      const bankRaw = typeof bankTransfer?.bank === 'string' ? bankTransfer.bank.trim() : '';
+      const accountInfo = COMPANY_BANK_ACCOUNTS.find((b) => b.channel === bankRaw);
+      const bankErrors: Record<string, string> = {};
+      if (!accountInfo) {
+        bankErrors.bank = 'Select CBE or Telebirr as the transfer account.';
+      }
+      const receiptId =
+        typeof bankTransfer?.receiptId === 'string' ? bankTransfer.receiptId.trim() : '';
+      const receiptRecord =
+        receiptId && /^rcpt_[a-f0-9]{24}$/.test(receiptId)
+          ? this.receipts.get(receiptId)
+          : undefined;
+      if (!receiptRecord) {
+        bankErrors.receipt = 'Please upload your bank transfer receipt (JPG, PNG, or PDF).';
+      } else if (
+        authUserId &&
+        receiptRecord.ownerUserId !== authUserId &&
+        (!customerEmail || receiptRecord.ownerEmail !== customerEmail.toLowerCase())
+      ) {
+        bankErrors.receipt = 'The uploaded receipt does not belong to your account.';
+      }
+      const reference =
+        typeof bankTransfer?.reference === 'string'
+          ? bankTransfer.reference.trim().replace(/[^\w\s-]/g, '').slice(0, 64)
+          : '';
+
+      if (Object.keys(bankErrors).length > 0 || !accountInfo || !receiptRecord) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_BANK_TRANSFER',
+          message: 'Please select a bank account and upload your transfer receipt.',
+          fieldErrors: bankErrors,
+        };
+      }
+
+      paymentSummary = {
+        method: 'bank_transfer',
+        tokenId: receiptRecord.receiptId,
+        brand: accountInfo.channel as BankTransferChannel,
+        last4: accountInfo.accountNumber.replace(/\D/g, '').slice(-4),
+        expMonth: '--',
+        expYear: '----',
+        cardholderName: shipping.fullName!.trim(),
+        authorizedAt: now,
+        bankChannel: accountInfo.channel,
+        bankAccountNumber: accountInfo.accountNumber,
+        transferReference: reference || undefined,
+        receipt: {
+          receiptId: receiptRecord.receiptId,
+          filename: receiptRecord.filename,
+          mimeType: receiptRecord.mimeType,
+          sizeBytes: receiptRecord.sizeBytes,
+          uploadedAt: receiptRecord.uploadedAt,
+          url: `/api/payments/receipt/${receiptRecord.receiptId}`,
+        },
+      };
+    } else {
+      const token = this.paymentTokens.get(paymentToken);
+      if (!token || token.sessionId !== sessionId || token.used || token.expiresAt <= now) {
+        return {
+          ok: false,
+          status: 402,
+          code: 'INVALID_PAYMENT_TOKEN',
+          message: 'Payment authorization expired or invalid. Please re-enter your card details.',
+        };
+      }
+      cardTokenToConsume = token;
+      paymentSummary = {
+        method: 'card',
+        tokenId: token.tokenId,
+        brand: token.brand,
+        last4: token.last4,
+        expMonth: token.expMonth,
+        expYear: token.expYear,
+        cardholderName: token.cardholderName,
+        authorizedAt: now,
       };
     }
-
-    const paymentSummary: PaymentSummary = {
-      tokenId: token.tokenId,
-      brand: token.brand,
-      last4: token.last4,
-      expMonth: token.expMonth,
-      expYear: token.expYear,
-      cardholderName: token.cardholderName,
-      authorizedAt: now,
-    };
 
     const sanitizedShipping: ShippingDetails = {
       fullName: shipping.fullName!.trim(),
@@ -667,7 +903,9 @@ class InventoryStore {
       ];
     }
 
-    token.used = true;
+    if (cardTokenToConsume) {
+      cardTokenToConsume.used = true;
+    }
     if (customerEmail) {
       commit.order.customerEmail = customerEmail.toLowerCase();
     } else if (sanitizedShipping.email) {

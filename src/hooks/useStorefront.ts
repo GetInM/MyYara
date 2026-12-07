@@ -34,13 +34,19 @@ export interface RecentOrderActivity {
 }
 
 export interface CheckoutPayload {
+  paymentMethod?: 'card' | 'bank_transfer';
   shipping: ShippingDetails;
-  card: {
+  card?: {
     cardholderName: string;
     cardNumber: string;
     expMonth: string;
     expYear: string;
     cvc: string;
+  };
+  bankTransfer?: {
+    bank: 'CBE' | 'Telebirr';
+    reference?: string;
+    receiptId: string;
   };
   idempotencyKey: string;
 }
@@ -367,22 +373,28 @@ export function useStorefront(authToken?: string | null, canAccessCatalog: boole
       }
       setErrorMessage(null);
       try {
-        const tokenRes = await fetch('/api/payments/tokenize', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Session-Id': sessionId,
-            Authorization: `Bearer ${authToken}`,
-          },
-          body: JSON.stringify(payload.card),
-        });
-        const tokenData = await tokenRes.json();
-        if (!tokenRes.ok || !tokenData.tokenId) {
-          return {
-            ok: false,
-            message: tokenData.message || 'Card verification failed.',
-            fieldErrors: tokenData.errors || {},
-          };
+        const method = payload.paymentMethod === 'bank_transfer' ? 'bank_transfer' : 'card';
+        let paymentToken = '';
+
+        if (method === 'card') {
+          const tokenRes = await fetch('/api/payments/tokenize', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Session-Id': sessionId,
+              Authorization: `Bearer ${authToken}`,
+            },
+            body: JSON.stringify(payload.card ?? {}),
+          });
+          const tokenData = await tokenRes.json();
+          if (!tokenRes.ok || !tokenData.tokenId) {
+            return {
+              ok: false,
+              message: tokenData.message || 'Card verification failed.',
+              fieldErrors: tokenData.errors || {},
+            };
+          }
+          paymentToken = tokenData.tokenId;
         }
 
         const checkoutRes = await fetch('/api/store/checkout', {
@@ -393,7 +405,9 @@ export function useStorefront(authToken?: string | null, canAccessCatalog: boole
             Authorization: `Bearer ${authToken}`,
           },
           body: JSON.stringify({
-            paymentToken: tokenData.tokenId,
+            paymentMethod: method,
+            paymentToken: method === 'card' ? paymentToken : undefined,
+            bankTransfer: method === 'bank_transfer' ? payload.bankTransfer : undefined,
             idempotencyKey: payload.idempotencyKey,
             billing: payload.shipping,
           }),
@@ -414,7 +428,10 @@ export function useStorefront(authToken?: string | null, canAccessCatalog: boole
         setStoreNotice({
           id: `notice_ord_${Date.now()}`,
           type: 'success',
-          text: `Order #${checkoutData.order.orderId} received and set to Processing.`,
+          text:
+            method === 'bank_transfer'
+              ? `Order #${checkoutData.order.orderId} received with bank receipt — awaiting admin verification.`
+              : `Order #${checkoutData.order.orderId} received and set to Processing.`,
           actionLabel: 'View orders',
           actionTarget: 'account',
         });
@@ -422,7 +439,7 @@ export function useStorefront(authToken?: string | null, canAccessCatalog: boole
       } catch {
         return {
           ok: false,
-          message: 'Network error while processing payment. Your card was not charged.',
+          message: 'Network error while submitting checkout. Please try again.',
         };
       }
     },

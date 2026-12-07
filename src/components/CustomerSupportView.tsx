@@ -137,16 +137,16 @@ export function CustomerSupportView({
             <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
             <span>{isAuthenticated ? 'Back to Shop' : 'Back to Home'}</span>
           </button>
-          <p className="text-xs font-semibold text-[#C2410C]">
+          <p className="text-xs sm:text-sm font-semibold text-[#C2410C]">
             Yara Technologies · Customer Support Services
           </p>
           <h1
-            className="font-bold text-[#002B6B] tracking-tight leading-[1.1] text-balance"
-            style={{ fontSize: 'clamp(1.9rem, 3vw, 2.65rem)' }}
+            className="font-bold text-[#002B6B] tracking-tight leading-[1.12] text-balance"
+            style={{ fontSize: 'clamp(1.875rem, 3.4vw, 3rem)' }}
           >
             Dedicated customer support &amp; ongoing technical care.
           </h1>
-          <p className="text-sm text-slate-600 leading-relaxed">
+          <p className="text-base text-slate-600 leading-relaxed">
             Focused support services only — direct troubleshooting chat, priority bug fixes, deployment assistance, and monthly maintenance SLAs handled by Abdulaziz Alemu.
           </p>
         </div>
@@ -182,16 +182,16 @@ export function CustomerSupportView({
                     <p className="text-xs font-semibold text-[#C2410C]">
                       {svc.code} · {svc.responseSla}
                     </p>
-                    <h2 className="text-lg font-bold text-[#002B6B]">{svc.title}</h2>
+                    <h2 className="text-xl font-bold text-[#002B6B] leading-snug">{svc.title}</h2>
                   </div>
                   <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-100 flex items-center justify-center text-[#003B8E] shrink-0">
                     <Icon className="w-5 h-5" aria-hidden="true" />
                   </div>
                 </div>
 
-                <p className="text-sm text-slate-600 leading-relaxed">{svc.description}</p>
+                <p className="text-base text-slate-600 leading-relaxed">{svc.description}</p>
 
-                <ul className="space-y-1.5 text-xs text-slate-600 pt-1 border-t border-slate-100">
+                <ul className="space-y-1.5 text-sm text-slate-600 pt-2 border-t border-slate-100">
                   {svc.includes.map((point) => (
                     <li key={point} className="flex items-start gap-2 pt-1">
                       <span className="text-[#003B8E] font-bold" aria-hidden="true">
@@ -204,7 +204,7 @@ export function CustomerSupportView({
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-100">
-                <span className="font-mono tabular-nums text-sm font-bold text-[#002B6B]">
+                <span className="font-mono tabular-nums text-base font-bold text-[#002B6B]">
                   {svc.priceLabel}
                 </span>
                 {!isAdmin && (
@@ -296,14 +296,14 @@ export function CustomerSupportView({
           />
           <div className="space-y-0.5">
             <p className="text-xs font-semibold text-[#C2410C]">Lead Support Engineer</p>
-            <h2 className="text-base font-bold text-[#002B6B]">Abdulaziz Alemu</h2>
-            <p className="text-xs text-slate-600">
+            <h2 className="text-lg font-bold text-[#002B6B]">Abdulaziz Alemu</h2>
+            <p className="text-sm text-slate-600">
               Addis Ababa, Ethiopia · Mon–Sat, 09:00–19:00 EAT
             </p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-slate-700">
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-slate-700">
           <a
             href="mailto:abdulazizalemu0@gmail.com"
             className="inline-flex items-center gap-1.5 hover:text-[#003B8E] hover:underline underline-offset-4"

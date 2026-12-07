@@ -87,7 +87,7 @@ export function ProductCard({
             </h3>
             <div className="text-right shrink-0">
               {hasSale && (
-                <span className="block font-mono tabular-nums text-[11px] text-slate-400 line-through">
+                <span className="block font-mono tabular-nums text-xs text-slate-400 line-through">
                   {formatCurrency(product.regularPriceCents!)}
                 </span>
               )}

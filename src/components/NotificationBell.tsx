@@ -42,7 +42,7 @@ export function NotificationBell({
       >
         <Bell className="w-4 h-4" aria-hidden="true" />
         {unreadCount > 0 && (
-          <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#C2410C] text-white font-mono tabular-nums text-[10px] font-bold flex items-center justify-center">
+          <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#C2410C] text-white font-mono tabular-nums text-xs font-bold flex items-center justify-center">
             {unreadCount > 99 ? '99+' : unreadCount}
           </span>
         )}
@@ -92,7 +92,7 @@ export function NotificationBell({
                     <p className="text-xs font-semibold text-slate-950 truncate">
                       {note.title}
                     </p>
-                    <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
+                    <span className="text-xs text-slate-400 tabular-nums shrink-0">
                       {formatConversationTimestamp(note.createdAt)}
                     </span>
                   </div>

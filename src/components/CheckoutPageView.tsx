@@ -1,5 +1,18 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, CheckCircle2, Clock, Lock, ShieldCheck, Tag } from 'lucide-react';
+import {
+  ArrowLeft,
+  Check,
+  CheckCircle2,
+  Clock,
+  Copy,
+  CreditCard,
+  Landmark,
+  Lock,
+  ShieldCheck,
+  Tag,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import type { CheckoutPayload } from '../hooks/useStorefront';
 import type { PublicUser } from '../lib/auth';
 import { formatCurrency, WOO_ORDER_STATUS_META } from '../lib/inventory';
@@ -9,10 +22,20 @@ import {
   validateCardInput,
   validateShippingDetails,
 } from '../lib/payment';
-import type { CartLineItem, CartTotals, OrderRecord, ShippingDetails } from '../lib/types';
+import {
+  COMPANY_BANK_ACCOUNTS,
+  type BankTransferChannel,
+  type CartLineItem,
+  type CartTotals,
+  type OrderRecord,
+  type PaymentReceiptMeta,
+  type ShippingDetails,
+} from '../lib/types';
+import { ReceiptViewerButton } from './ReceiptViewerButton';
 
 interface CheckoutPageViewProps {
   authUser: PublicUser | null;
+  authToken: string | null;
   items: CartLineItem[];
   totals: CartTotals | null;
   remainingHoldSeconds: number;
@@ -40,6 +63,7 @@ function generateIdempotencyKey(): string {
 
 export function CheckoutPageView({
   authUser,
+  authToken,
   items,
   totals,
   remainingHoldSeconds,
@@ -70,6 +94,14 @@ export function CheckoutPageView({
     expYear: '',
     cvc: '',
   });
+
+  const [paymentMethod, setPaymentMethod] = useState<'bank_transfer' | 'card'>('bank_transfer');
+  const [bankChannel, setBankChannel] = useState<BankTransferChannel>('CBE');
+  const [transferReference, setTransferReference] = useState('');
+  const [uploadedReceipt, setUploadedReceipt] = useState<PaymentReceiptMeta | null>(null);
+  const [uploadingReceipt, setUploadingReceipt] = useState(false);
+  const [receiptError, setReceiptError] = useState<string | null>(null);
+  const [copiedAccount, setCopiedAccount] = useState<string | null>(null);
 
   const [showCouponBox, setShowCouponBox] = useState(false);
   const [couponInput, setCouponInput] = useState('');
@@ -110,13 +142,79 @@ export function CheckoutPageView({
     if (res.ok) setCouponInput('');
   };
 
+  const handleCopyAccount = async (accountNumber: string) => {
+    try {
+      await navigator.clipboard.writeText(accountNumber);
+      setCopiedAccount(accountNumber);
+      window.setTimeout(() => {
+        setCopiedAccount((prev) => (prev === accountNumber ? null : prev));
+      }, 2000);
+    } catch {
+      setCopiedAccount(null);
+    }
+  };
+
+  const handleReceiptFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    if (!authToken) {
+      setReceiptError('Please sign in to upload a payment receipt.');
+      return;
+    }
+
+    if (file.size > 5 * 1024 * 1024) {
+      setReceiptError('Receipt file must be 5 MB or smaller.');
+      return;
+    }
+
+    setReceiptError(null);
+    setUploadingReceipt(true);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const res = await fetch('/api/payments/receipt', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: formData,
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.receipt) {
+        setReceiptError(data?.message || 'Unable to upload receipt. Use JPG, PNG, or PDF up to 5 MB.');
+        return;
+      }
+      setUploadedReceipt(data.receipt as PaymentReceiptMeta);
+      setFieldErrors((prev) => {
+        const next = { ...prev };
+        delete next.receipt;
+        return next;
+      });
+    } catch {
+      setReceiptError('Network error while uploading receipt. Please try again.');
+    } finally {
+      setUploadingReceipt(false);
+    }
+  };
+
   const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitError(null);
 
     const sErrors = validateShippingDetails(shipping);
-    const cErrors = validateCardInput(card, new Date());
-    const combined = { ...sErrors, ...cErrors };
+    const paymentErrors: Record<string, string> = {};
+
+    if (paymentMethod === 'bank_transfer') {
+      if (!uploadedReceipt) {
+        paymentErrors.receipt = 'Please upload your bank transfer or Telebirr payment receipt.';
+      }
+    } else {
+      Object.assign(paymentErrors, validateCardInput(card, new Date()));
+    }
+
+    const combined = { ...sErrors, ...paymentErrors };
 
     if (Object.keys(combined).length > 0) {
       setFieldErrors(combined);
@@ -127,11 +225,24 @@ export function CheckoutPageView({
     setFieldErrors({});
     setSubmitting(true);
     try {
-      const result = await onSubmitCheckout({
-        shipping,
-        card,
-        idempotencyKey,
-      });
+      const result =
+        paymentMethod === 'bank_transfer' && uploadedReceipt
+          ? await onSubmitCheckout({
+              paymentMethod: 'bank_transfer',
+              shipping,
+              bankTransfer: {
+                bank: bankChannel,
+                reference: transferReference.trim() || undefined,
+                receiptId: uploadedReceipt.receiptId,
+              },
+              idempotencyKey,
+            })
+          : await onSubmitCheckout({
+              paymentMethod: 'card',
+              shipping,
+              card,
+              idempotencyKey,
+            });
 
       if (!result.ok) {
         if (result.fieldErrors) setFieldErrors(result.fieldErrors);
@@ -194,11 +305,49 @@ export function CheckoutPageView({
           </li>
           <li className="space-y-1 col-span-2 sm:col-span-1">
             <span className="text-slate-500 block">Payment method</span>
-            <strong className="text-sm text-slate-900 truncate block">
-              {receivedOrder.payment.brand} •••• {receivedOrder.payment.last4}
+            <strong className="text-sm text-slate-900 block break-words">
+              {receivedOrder.payment.method === 'bank_transfer'
+                ? receivedOrder.paymentMethodTitle ||
+                  `Bank Transfer — ${receivedOrder.payment.bankChannel ?? receivedOrder.payment.brand}`
+                : `${receivedOrder.payment.brand} •••• ${receivedOrder.payment.last4}`}
             </strong>
           </li>
         </ul>
+
+        {receivedOrder.payment.method === 'bank_transfer' && (
+          <div className="bg-blue-50/70 border border-blue-200 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1 text-sm text-slate-800">
+              <p className="font-semibold text-[#002B6B]">
+                Bank Transfer Receipt Submitted — Awaiting Admin Verification
+              </p>
+              <p className="text-xs text-slate-600">
+                Channel:{' '}
+                <strong className="text-slate-900">
+                  {receivedOrder.payment.bankChannel ?? receivedOrder.payment.brand}
+                </strong>
+                {receivedOrder.payment.bankAccountNumber && (
+                  <>
+                    {' · '}Account:{' '}
+                    <span className="font-mono font-semibold text-slate-900">
+                      {receivedOrder.payment.bankAccountNumber}
+                    </span>
+                  </>
+                )}
+                {receivedOrder.payment.transferReference && (
+                  <>
+                    {' · '}Ref:{' '}
+                    <span className="font-mono font-semibold text-slate-900">
+                      {receivedOrder.payment.transferReference}
+                    </span>
+                  </>
+                )}
+              </p>
+            </div>
+            {receivedOrder.payment.receipt && (
+              <ReceiptViewerButton receipt={receivedOrder.payment.receipt} authToken={authToken} />
+            )}
+          </div>
+        )}
 
         {/* Order Details Table */}
         <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
@@ -365,7 +514,7 @@ export function CheckoutPageView({
                 value={couponInput}
                 onChange={(e) => setCouponInput(e.target.value)}
                 placeholder="Coupon code (YARA10)"
-                className="min-h-[36px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
+                className="min-h-[40px] px-3 py-1.5 text-base sm:text-sm border border-slate-300 rounded-lg bg-white"
               />
               <button
                 type="submit"
@@ -419,7 +568,7 @@ export function CheckoutPageView({
                   required
                   value={shipping.fullName}
                   onChange={(e) => setShipping({ ...shipping, fullName: e.target.value })}
-                  className="w-full min-h-[40px] px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
+                  className="w-full min-h-[42px] px-3 py-2 text-base sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
                 />
                 {fieldErrors.fullName && <p className="text-xs text-red-700">{fieldErrors.fullName}</p>}
               </div>
@@ -434,7 +583,7 @@ export function CheckoutPageView({
                   required
                   value={shipping.email}
                   onChange={(e) => setShipping({ ...shipping, email: e.target.value })}
-                  className="w-full min-h-[40px] px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
+                  className="w-full min-h-[42px] px-3 py-2 text-base sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
                 />
                 {fieldErrors.email && <p className="text-xs text-red-700">{fieldErrors.email}</p>}
               </div>
@@ -449,7 +598,7 @@ export function CheckoutPageView({
                 type="text"
                 value={shipping.company ?? ''}
                 onChange={(e) => setShipping({ ...shipping, company: e.target.value })}
-                className="w-full min-h-[40px] px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
+                className="w-full min-h-[42px] px-3 py-2 text-base sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
               />
             </div>
 
@@ -464,7 +613,7 @@ export function CheckoutPageView({
                 value={shipping.addressLine1}
                 onChange={(e) => setShipping({ ...shipping, addressLine1: e.target.value })}
                 placeholder="Bole Road, Woreda 03"
-                className="w-full min-h-[40px] px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
+                className="w-full min-h-[42px] px-3 py-2 text-base sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
               />
               {fieldErrors.addressLine1 && <p className="text-xs text-red-700">{fieldErrors.addressLine1}</p>}
             </div>
@@ -480,7 +629,7 @@ export function CheckoutPageView({
                   required
                   value={shipping.city}
                   onChange={(e) => setShipping({ ...shipping, city: e.target.value })}
-                  className="w-full min-h-[40px] px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
+                  className="w-full min-h-[42px] px-3 py-2 text-base sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
                 />
                 {fieldErrors.city && <p className="text-xs text-red-700">{fieldErrors.city}</p>}
               </div>
@@ -495,7 +644,7 @@ export function CheckoutPageView({
                   required
                   value={shipping.postalCode}
                   onChange={(e) => setShipping({ ...shipping, postalCode: e.target.value })}
-                  className="w-full min-h-[40px] px-3 py-2 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
+                  className="w-full min-h-[42px] px-3 py-2 text-base sm:text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
                 />
                 {fieldErrors.postalCode && <p className="text-xs text-red-700">{fieldErrors.postalCode}</p>}
               </div>
@@ -510,7 +659,7 @@ export function CheckoutPageView({
                   required
                   value={shipping.country}
                   onChange={(e) => setShipping({ ...shipping, country: e.target.value })}
-                  className="w-full min-h-[40px] px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
+                  className="w-full min-h-[42px] px-3 py-2 text-base sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
                 />
                 {fieldErrors.country && <p className="text-xs text-red-700">{fieldErrors.country}</p>}
               </div>
@@ -526,7 +675,7 @@ export function CheckoutPageView({
                 value={shipping.orderNotes ?? ''}
                 onChange={(e) => setShipping({ ...shipping, orderNotes: e.target.value })}
                 placeholder="Notes about your software requirements, repository, or preferred kickoff dates..."
-                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
+                className="w-full px-3 py-2 text-base sm:text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
               />
             </div>
           </div>
@@ -594,135 +743,351 @@ export function CheckoutPageView({
               )}
             </table>
 
-            {/* Payment Gateway Box */}
-            <div className="bg-[#f8f9fa] border border-slate-200 rounded-xl p-4 space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900">
-                  <Lock className="w-3.5 h-3.5 text-[#003B8E]" aria-hidden="true" />
-                  <span>Tokenized Card Payment</span>
-                </span>
+            {/* Payment Method Selector */}
+            <div className="space-y-3">
+              <p className="text-xs font-semibold text-slate-700 uppercase tracking-wide">
+                Payment Method
+              </p>
+              <div className="grid grid-cols-2 gap-2.5" role="radiogroup" aria-label="Payment method">
                 <button
                   type="button"
-                  data-testid="fill-demo-card-btn"
-                  onClick={fillDemoVisa}
-                  className="text-xs font-semibold text-[#C2410C] hover:underline cursor-pointer"
+                  role="radio"
+                  aria-checked={paymentMethod === 'bank_transfer'}
+                  data-testid="payment-method-bank"
+                  onClick={() => {
+                    setPaymentMethod('bank_transfer');
+                    setSubmitError(null);
+                  }}
+                  className={`min-h-[44px] px-3 py-2.5 rounded-xl border text-left transition-colors cursor-pointer flex items-center gap-2 text-xs font-semibold ${
+                    paymentMethod === 'bank_transfer'
+                      ? 'bg-blue-50 border-[#003B8E] text-[#002B6B] ring-1 ring-[#003B8E]'
+                      : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
+                  }`}
                 >
-                  Fill Demo Test Card
+                  <Landmark className="w-4 h-4 shrink-0 text-[#003B8E]" aria-hidden="true" />
+                  <span className="leading-tight">Bank Transfer / Telebirr</span>
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={paymentMethod === 'card'}
+                  data-testid="payment-method-card"
+                  onClick={() => {
+                    setPaymentMethod('card');
+                    setSubmitError(null);
+                  }}
+                  className={`min-h-[44px] px-3 py-2.5 rounded-xl border text-left transition-colors cursor-pointer flex items-center gap-2 text-xs font-semibold ${
+                    paymentMethod === 'card'
+                      ? 'bg-blue-50 border-[#003B8E] text-[#002B6B] ring-1 ring-[#003B8E]'
+                      : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
+                  }`}
+                >
+                  <CreditCard className="w-4 h-4 shrink-0 text-[#003B8E]" aria-hidden="true" />
+                  <span className="leading-tight">Card Payment</span>
                 </button>
               </div>
+            </div>
 
-              <div className="space-y-3">
+            {paymentMethod === 'bank_transfer' ? (
+              <div
+                data-testid="bank-transfer-panel"
+                className="bg-[#f8f9fa] border border-slate-200 rounded-xl p-4 space-y-4"
+              >
                 <div className="space-y-1">
-                  <label htmlFor="wc-cardholder" className="block text-xs font-medium text-slate-700">
-                    Cardholder Name
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+                    <Landmark className="w-3.5 h-3.5 text-[#003B8E]" aria-hidden="true" />
+                    <span>Company Bank Accounts</span>
+                  </span>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Transfer the exact total to one of the Yara Technologies accounts below, then upload your payment receipt for admin verification.
+                  </p>
+                </div>
+
+                <div className="space-y-2.5" role="radiogroup" aria-label="Select company bank account">
+                  {COMPANY_BANK_ACCOUNTS.map((acct) => {
+                    const selected = bankChannel === acct.channel;
+                    const copied = copiedAccount === acct.accountNumber;
+                    return (
+                      <div
+                        key={acct.channel}
+                        onClick={() => setBankChannel(acct.channel)}
+                        role="radio"
+                        tabIndex={0}
+                        aria-checked={selected}
+                        data-testid={`bank-option-${acct.channel.toLowerCase()}`}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setBankChannel(acct.channel);
+                          }
+                        }}
+                        className={`rounded-xl border p-3.5 transition-colors cursor-pointer flex items-start justify-between gap-3 ${
+                          selected
+                            ? 'bg-white border-[#003B8E] ring-1 ring-[#003B8E]'
+                            : 'bg-white/80 border-slate-200 hover:border-slate-300'
+                        }`}
+                      >
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center shrink-0 ${
+                                selected ? 'border-[#003B8E]' : 'border-slate-400'
+                              }`}
+                            >
+                              {selected && <span className="w-2 h-2 rounded-full bg-[#003B8E]" />}
+                            </span>
+                            <span className="text-xs font-bold text-[#002B6B]">{acct.label}</span>
+                          </div>
+                          <p className="pl-5.5 font-mono text-sm font-bold text-slate-950 tracking-wide select-all">
+                            {acct.accountNumber}
+                          </p>
+                          <p className="pl-5.5 text-xs text-slate-500">{acct.accountName}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleCopyAccount(acct.accountNumber);
+                          }}
+                          aria-label={`Copy ${acct.channel} account number`}
+                          className="inline-flex items-center gap-1 min-h-[32px] px-2.5 py-1 text-xs font-medium text-[#003B8E] bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg shrink-0 cursor-pointer"
+                        >
+                          {copied ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+                              <span className="text-emerald-700">Copied</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Copy</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="yara-transfer-ref" className="block text-xs font-medium text-slate-700">
+                    Transaction Reference / FT Number (optional)
                   </label>
                   <input
-                    id="wc-cardholder"
+                    id="yara-transfer-ref"
                     type="text"
-                    required
-                    value={card.cardholderName}
-                    onChange={(e) => setCard({ ...card, cardholderName: e.target.value })}
-                    className="w-full min-h-[38px] px-3 py-1.5 text-sm bg-white border border-slate-300 rounded-lg"
+                    value={transferReference}
+                    onChange={(e) => setTransferReference(e.target.value)}
+                    placeholder={bankChannel === 'CBE' ? 'e.g. FT26120ABC91' : 'e.g. BJK9823104'}
+                    className="w-full min-h-[42px] px-3 py-2 text-base sm:text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0066CC]"
                   />
-                  {fieldErrors.cardholderName && (
-                    <p className="text-xs text-red-700">{fieldErrors.cardholderName}</p>
-                  )}
                 </div>
 
-                <div className="space-y-1">
-                  <div className="flex justify-between text-xs">
-                    <label htmlFor="wc-cardNumber" className="font-medium text-slate-700">
-                      Card Number
+                <div className="space-y-2">
+                  <label htmlFor="yara-receipt-upload" className="block text-xs font-medium text-slate-700">
+                    Upload Payment Receipt * (JPG, PNG, or PDF · max 5 MB)
+                  </label>
+
+                  {!uploadedReceipt ? (
+                    <label
+                      htmlFor="yara-receipt-upload"
+                      className={`flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed p-5 text-center transition-colors cursor-pointer bg-white ${
+                        fieldErrors.receipt || receiptError
+                          ? 'border-red-300 bg-red-50/40'
+                          : 'border-slate-300 hover:border-[#003B8E]'
+                      }`}
+                    >
+                      <Upload className="w-5 h-5 text-[#003B8E]" aria-hidden="true" />
+                      <span className="text-xs font-semibold text-[#002B6B]">
+                        {uploadingReceipt ? 'Uploading receipt...' : 'Choose receipt image or PDF'}
+                      </span>
+                      <span className="text-xs text-slate-500">
+                        Screenshot from CBE Birr / mobile banking or Telebirr slip
+                      </span>
+                      <input
+                        id="yara-receipt-upload"
+                        data-testid="receipt-file-input"
+                        type="file"
+                        accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf"
+                        disabled={uploadingReceipt}
+                        onChange={(e) => void handleReceiptFileChange(e)}
+                        className="sr-only"
+                      />
                     </label>
-                    <span className="font-mono text-slate-500">{detectedBrand}</span>
-                  </div>
-                  <input
-                    id="wc-cardNumber"
-                    type="text"
-                    inputMode="numeric"
-                    required
-                    value={card.cardNumber}
-                    onChange={(e) =>
-                      setCard({ ...card, cardNumber: formatCardNumberDisplay(e.target.value) })
-                    }
-                    placeholder="4242 4242 4242 4242"
-                    className="w-full min-h-[38px] px-3 py-1.5 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
-                  />
-                  {fieldErrors.cardNumber && (
-                    <p className="text-xs text-red-700">{fieldErrors.cardNumber}</p>
+                  ) : (
+                    <div
+                      data-testid="uploaded-receipt-card"
+                      className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 space-y-2.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-emerald-950 truncate">
+                            {uploadedReceipt.filename}
+                          </p>
+                          <p className="text-xs text-emerald-800 font-mono tabular-nums">
+                            Uploaded · {Math.max(1, Math.round(uploadedReceipt.sizeBytes / 1024))} KB
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setUploadedReceipt(null)}
+                          aria-label="Remove uploaded receipt"
+                          className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-100 rounded-lg cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Remove</span>
+                        </button>
+                      </div>
+                      <ReceiptViewerButton
+                        receipt={uploadedReceipt}
+                        authToken={authToken}
+                        compact
+                      />
+                    </div>
+                  )}
+
+                  {(receiptError || fieldErrors.receipt) && (
+                    <p role="alert" className="text-xs text-red-700">
+                      {receiptError || fieldErrors.receipt}
+                    </p>
                   )}
                 </div>
-
-                <div className="grid grid-cols-3 gap-2.5">
-                  <div className="space-y-1">
-                    <label htmlFor="wc-expMonth" className="block text-xs font-medium text-slate-700">
-                      MM
-                    </label>
-                    <input
-                      id="wc-expMonth"
-                      type="text"
-                      inputMode="numeric"
-                      maxLength={2}
-                      required
-                      value={card.expMonth}
-                      onChange={(e) =>
-                        setCard({ ...card, expMonth: e.target.value.replace(/\D/g, '').slice(0, 2) })
-                      }
-                      placeholder="09"
-                      className="w-full min-h-[38px] px-3 py-1.5 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label htmlFor="wc-expYear" className="block text-xs font-medium text-slate-700">
-                      YYYY
-                    </label>
-                    <input
-                      id="wc-expYear"
-                      type="text"
-                      inputMode="numeric"
-                      maxLength={4}
-                      required
-                      value={card.expYear}
-                      onChange={(e) =>
-                        setCard({ ...card, expYear: e.target.value.replace(/\D/g, '').slice(0, 4) })
-                      }
-                      placeholder="2029"
-                      className="w-full min-h-[38px] px-3 py-1.5 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label htmlFor="wc-cvc" className="block text-xs font-medium text-slate-700">
-                      CVC
-                    </label>
-                    <input
-                      id="wc-cvc"
-                      type="password"
-                      inputMode="numeric"
-                      maxLength={4}
-                      required
-                      value={card.cvc}
-                      onChange={(e) =>
-                        setCard({ ...card, cvc: e.target.value.replace(/\D/g, '').slice(0, 4) })
-                      }
-                      placeholder="412"
-                      className="w-full min-h-[38px] px-3 py-1.5 text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
-                    />
-                  </div>
-                </div>
-                {(fieldErrors.expiry || fieldErrors.cvc) && (
-                  <p className="text-xs text-red-700">{fieldErrors.expiry || fieldErrors.cvc}</p>
-                )}
               </div>
-            </div>
+            ) : (
+              /* Card Payment Box */
+              <div className="bg-[#f8f9fa] border border-slate-200 rounded-xl p-4 space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+                    <Lock className="w-3.5 h-3.5 text-[#003B8E]" aria-hidden="true" />
+                    <span>Tokenized Card Payment</span>
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="fill-demo-card-btn"
+                    onClick={fillDemoVisa}
+                    className="text-xs font-semibold text-[#C2410C] hover:underline cursor-pointer"
+                  >
+                    Fill Demo Test Card
+                  </button>
+                </div>
+
+                <div className="space-y-3">
+                  <div className="space-y-1">
+                    <label htmlFor="wc-cardholder" className="block text-xs font-medium text-slate-700">
+                      Cardholder Name
+                    </label>
+                    <input
+                      id="wc-cardholder"
+                      type="text"
+                      required
+                      value={card.cardholderName}
+                      onChange={(e) => setCard({ ...card, cardholderName: e.target.value })}
+                      className="w-full min-h-[42px] px-3 py-1.5 text-base sm:text-sm bg-white border border-slate-300 rounded-lg"
+                    />
+                    {fieldErrors.cardholderName && (
+                      <p className="text-xs text-red-700">{fieldErrors.cardholderName}</p>
+                    )}
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-xs">
+                      <label htmlFor="wc-cardNumber" className="font-medium text-slate-700">
+                        Card Number
+                      </label>
+                      <span className="font-mono text-slate-500">{detectedBrand}</span>
+                    </div>
+                    <input
+                      id="wc-cardNumber"
+                      type="text"
+                      inputMode="numeric"
+                      required
+                      value={card.cardNumber}
+                      onChange={(e) =>
+                        setCard({ ...card, cardNumber: formatCardNumberDisplay(e.target.value) })
+                      }
+                      placeholder="4242 4242 4242 4242"
+                      className="w-full min-h-[42px] px-3 py-1.5 text-base sm:text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
+                    />
+                    {fieldErrors.cardNumber && (
+                      <p className="text-xs text-red-700">{fieldErrors.cardNumber}</p>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2.5">
+                    <div className="space-y-1">
+                      <label htmlFor="wc-expMonth" className="block text-xs font-medium text-slate-700">
+                        MM
+                      </label>
+                      <input
+                        id="wc-expMonth"
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={2}
+                        required
+                        value={card.expMonth}
+                        onChange={(e) =>
+                          setCard({ ...card, expMonth: e.target.value.replace(/\D/g, '').slice(0, 2) })
+                        }
+                        placeholder="09"
+                        className="w-full min-h-[42px] px-3 py-1.5 text-base sm:text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="wc-expYear" className="block text-xs font-medium text-slate-700">
+                        YYYY
+                      </label>
+                      <input
+                        id="wc-expYear"
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={4}
+                        required
+                        value={card.expYear}
+                        onChange={(e) =>
+                          setCard({ ...card, expYear: e.target.value.replace(/\D/g, '').slice(0, 4) })
+                        }
+                        placeholder="2029"
+                        className="w-full min-h-[42px] px-3 py-1.5 text-base sm:text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label htmlFor="wc-cvc" className="block text-xs font-medium text-slate-700">
+                        CVC
+                      </label>
+                      <input
+                        id="wc-cvc"
+                        type="password"
+                        inputMode="numeric"
+                        maxLength={4}
+                        required
+                        value={card.cvc}
+                        onChange={(e) =>
+                          setCard({ ...card, cvc: e.target.value.replace(/\D/g, '').slice(0, 4) })
+                        }
+                        placeholder="412"
+                        className="w-full min-h-[42px] px-3 py-1.5 text-base sm:text-sm font-mono tabular-nums bg-white border border-slate-300 rounded-lg"
+                      />
+                    </div>
+                  </div>
+                  {(fieldErrors.expiry || fieldErrors.cvc) && (
+                    <p className="text-xs text-red-700">{fieldErrors.expiry || fieldErrors.cvc}</p>
+                  )}
+                </div>
+              </div>
+            )}
 
             <button
               type="submit"
               data-testid="woo-place-order-btn"
-              disabled={submitting}
+              disabled={submitting || uploadingReceipt}
               className="w-full min-h-[46px] px-5 py-3 text-sm font-semibold text-white bg-[#003B8E] hover:bg-[#002B6B] rounded-lg transition-colors cursor-pointer disabled:opacity-60"
             >
               {submitting
                 ? 'Placing order...'
+                : paymentMethod === 'bank_transfer'
+                ? totals
+                  ? `Submit order & receipt — ${formatCurrency(totals.totalCents)}`
+                  : 'Submit order & receipt'
                 : totals
                 ? `Place order — ${formatCurrency(totals.totalCents)}`
                 : 'Place order'}
@@ -730,7 +1095,11 @@ export function CheckoutPageView({
 
             <p className="text-xs text-slate-500 flex items-center justify-center gap-1.5 text-center">
               <ShieldCheck className="w-3.5 h-3.5 text-[#003B8E]" aria-hidden="true" />
-              <span>Single-use tokenization · Atomic inventory lock</span>
+              <span>
+                {paymentMethod === 'bank_transfer'
+                  ? 'Order placed On Hold until receipt is verified by admin'
+                  : 'Single-use tokenization · Atomic inventory lock'}
+              </span>
             </p>
           </aside>
         </form>

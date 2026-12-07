@@ -1,6 +1,8 @@
-import type { ProductCategory } from './types';
+import { PRODUCT_CATEGORIES, type ProductCategory } from './types';
 
 export type UserRole = 'customer' | 'admin';
+
+export type VerificationMethod = 'email' | 'sms' | 'whatsapp';
 
 export interface PublicUser {
   id: string;
@@ -11,6 +13,7 @@ export interface PublicUser {
   company?: string;
   isGuest?: boolean;
   emailVerified?: boolean;
+  verificationMethod?: VerificationMethod;
   createdAt: number;
 }
 
@@ -20,6 +23,8 @@ export interface CustomerSignupInput {
   phone?: string;
   company?: string;
   password: string;
+  confirmPassword?: string;
+  verificationMethod?: VerificationMethod;
 }
 
 export interface GuestChatInput {
@@ -39,17 +44,31 @@ export interface NewServiceInput {
   leadTime: string;
 }
 
-const VALID_CATEGORIES: ReadonlySet<string> = new Set<ProductCategory>([
-  'Software & Web Apps',
-  'Browser Extensions & Plugins',
-  'APIs, Cloud & Integrations',
-  'AI Systems & Automations',
-  'UI/UX & Productivity Systems',
-  'Maintenance & Retainers',
-]);
+const VALID_CATEGORIES: ReadonlySet<string> = new Set<ProductCategory>(PRODUCT_CATEGORIES);
 
 export function isValidEmailFormat(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim().toLowerCase());
+}
+
+const VALID_VERIFICATION_METHODS: ReadonlySet<string> = new Set<VerificationMethod>([
+  'email',
+  'sms',
+  'whatsapp',
+]);
+
+export function normalizePhoneForOtp(raw: string): string {
+  const trimmed = raw.trim();
+  const hasPlus = trimmed.startsWith('+');
+  const digits = trimmed.replace(/\D/g, '');
+  if (!digits) return '';
+  return hasPlus ? `+${digits}` : `+${digits}`;
+}
+
+export function isValidPhoneFormat(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!/^[+\d\s()-]{7,20}$/.test(trimmed)) return false;
+  const digits = trimmed.replace(/\D/g, '');
+  return digits.length >= 9 && digits.length <= 15;
 }
 
 export function validateCustomerSignupInput(
@@ -67,8 +86,19 @@ export function validateCustomerSignupInput(
     errors.email = 'Please enter a valid email address.';
   }
 
+  const method = input.verificationMethod ?? 'email';
+  if (!VALID_VERIFICATION_METHODS.has(method)) {
+    errors.verificationMethod = 'Choose Email, SMS, or WhatsApp verification.';
+  }
+
   const phone = (input.phone ?? '').trim();
-  if (phone && !/^[+\d\s()-]{7,20}$/.test(phone)) {
+  if (method === 'sms' || method === 'whatsapp') {
+    if (!phone) {
+      errors.phone = `Phone number is required for ${method === 'sms' ? 'SMS' : 'WhatsApp'} verification (e.g. +251902452700).`;
+    } else if (!isValidPhoneFormat(phone)) {
+      errors.phone = 'Enter a valid phone number with country code (e.g. +251902452700).';
+    }
+  } else if (phone && !isValidPhoneFormat(phone)) {
     errors.phone = 'Enter a valid phone number (e.g. +251902452700).';
   }
 
@@ -80,6 +110,14 @@ export function validateCustomerSignupInput(
   const password = input.password ?? '';
   if (password.length < 8 || password.length > 128) {
     errors.password = 'Password must be between 8 and 128 characters.';
+  }
+
+  if (input.confirmPassword !== undefined) {
+    if (!input.confirmPassword) {
+      errors.confirmPassword = 'Please confirm your password.';
+    } else if (input.confirmPassword !== password) {
+      errors.confirmPassword = 'Passwords do not match.';
+    }
   }
 
   return errors;

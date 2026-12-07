@@ -105,55 +105,86 @@ export function ProductMedia({ imageUrl, name, sku, className = '' }: ProductMed
             </text>
           </svg>
         ) : (
-          <svg
-            viewBox="0 0 400 300"
-            className="w-full h-full"
-            role="img"
-            aria-label={`Engineering SLA pass graphic for ${name}`}
-          >
-            <defs>
-              <linearGradient id="yaraPassCard" x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" stopColor="#002B6B" />
-                <stop offset="65%" stopColor="#003B8E" />
-                <stop offset="100%" stopColor="#0066CC" />
-              </linearGradient>
-              <linearGradient id="yaraSwoosh" x1="0%" y1="0%" x2="100%" y2="0%">
-                <stop offset="0%" stopColor="#EA580C" />
-                <stop offset="100%" stopColor="#F59E0B" />
-              </linearGradient>
-            </defs>
-            <line x1="36" y1="246" x2="364" y2="246" stroke="#B7C7DF" strokeWidth="1" strokeDasharray="3 3" />
-            <line x1="56" y1="42" x2="56" y2="262" stroke="#B7C7DF" strokeWidth="1" strokeDasharray="3 3" />
-            <rect x="92" y="64" width="234" height="148" rx="14" fill="#FFFFFF" stroke="#CBD5E1" strokeWidth="1.2" />
-            <rect x="112" y="84" width="64" height="8" rx="4" fill="#CBD5E1" />
-            <rect x="112" y="102" width="120" height="6" rx="3" fill="#E2E8F0" />
-            <rect x="68" y="86" width="238" height="152" rx="14" fill="url(#yaraPassCard)" />
-            <path
-              d="M 88 210 Q 170 170 288 184"
-              fill="none"
-              stroke="url(#yaraSwoosh)"
-              strokeWidth="4"
-              strokeLinecap="round"
-            />
-            <circle cx="286" cy="112" r="14" fill="#FFFFFF" opacity="0.14" />
-            <circle cx="286" cy="112" r="5" fill="#EA580C" />
-            <text x="90" y="120" fill="#FFFFFF" fontSize="14" fontWeight="700" fontFamily="Plus Jakarta Sans, sans-serif">
-              YARA SLA RETAINER
-            </text>
-            <text x="90" y="138" fill="#BFDBFE" fontSize="9.5" fontFamily="Plus Jakarta Sans, sans-serif">
-              20 HRS/MO · &lt;4H RESPONSE · PATCHES
-            </text>
-            <rect x="90" y="156" width="64" height="16" rx="4" fill="#FFFFFF" opacity="0.14" />
-            <text x="98" y="167" fill="#FFFFFF" fontSize="8.5" fontFamily="JetBrains Mono, monospace">
-              PRIORITY
-            </text>
-            <text x="90" y="224" fill="#93C5FD" fontSize="9.5" fontFamily="JetBrains Mono, monospace">
-              {sku}
-            </text>
-            <text x="278" y="258" fill="#475569" fontSize="9.5" fontFamily="JetBrains Mono, monospace">
-              MANAGED SLA
-            </text>
-          </svg>
+          (() => {
+            const meta = sku.startsWith('YRA-MOB')
+              ? {
+                  title: 'MOBILE APP SUITE',
+                  subtitle: 'ANDROID & IOS · PUSH · OFFLINE SYNC',
+                  badge: 'MOBILE',
+                  footer: 'NATIVE RELEASE',
+                }
+              : sku.startsWith('YRA-ECO')
+                ? {
+                    title: 'ECOMMERCE SUITE',
+                    subtitle: 'CHAPA · TELEBIRR · VENDOR PAYOUTS',
+                    badge: 'COMMERCE',
+                    footer: 'ETB CHECKOUT',
+                  }
+                : sku.startsWith('YRA-HRMS')
+                  ? {
+                      title: 'YARA HRMS SUITE',
+                      subtitle: 'PAYROLL · TAX · LEAVE · ATTENDANCE',
+                      badge: 'HRMS',
+                      footer: 'ENTERPRISE HR',
+                    }
+                  : {
+                      title: 'YARA APPLICATION',
+                      subtitle: 'FULL-STACK · RBAC · ETB READY',
+                      badge: 'PLATFORM',
+                      footer: 'MANAGED BUILD',
+                    };
+            return (
+              <svg
+                viewBox="0 0 400 300"
+                className="w-full h-full"
+                role="img"
+                aria-label={`${meta.title} graphic for ${name}`}
+              >
+                <defs>
+                  <linearGradient id="yaraPassCard" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stopColor="#002B6B" />
+                    <stop offset="65%" stopColor="#003B8E" />
+                    <stop offset="100%" stopColor="#0066CC" />
+                  </linearGradient>
+                  <linearGradient id="yaraSwoosh" x1="0%" y1="0%" x2="100%" y2="0%">
+                    <stop offset="0%" stopColor="#EA580C" />
+                    <stop offset="100%" stopColor="#F59E0B" />
+                  </linearGradient>
+                </defs>
+                <line x1="36" y1="246" x2="364" y2="246" stroke="#B7C7DF" strokeWidth="1" strokeDasharray="3 3" />
+                <line x1="56" y1="42" x2="56" y2="262" stroke="#B7C7DF" strokeWidth="1" strokeDasharray="3 3" />
+                <rect x="92" y="64" width="234" height="148" rx="14" fill="#FFFFFF" stroke="#CBD5E1" strokeWidth="1.2" />
+                <rect x="112" y="84" width="64" height="8" rx="4" fill="#CBD5E1" />
+                <rect x="112" y="102" width="120" height="6" rx="3" fill="#E2E8F0" />
+                <rect x="68" y="86" width="238" height="152" rx="14" fill="url(#yaraPassCard)" />
+                <path
+                  d="M 88 210 Q 170 170 288 184"
+                  fill="none"
+                  stroke="url(#yaraSwoosh)"
+                  strokeWidth="4"
+                  strokeLinecap="round"
+                />
+                <circle cx="286" cy="112" r="14" fill="#FFFFFF" opacity="0.14" />
+                <circle cx="286" cy="112" r="5" fill="#EA580C" />
+                <text x="90" y="120" fill="#FFFFFF" fontSize="14" fontWeight="700" fontFamily="Plus Jakarta Sans, sans-serif">
+                  {meta.title}
+                </text>
+                <text x="90" y="138" fill="#BFDBFE" fontSize="9.5" fontFamily="Plus Jakarta Sans, sans-serif">
+                  {meta.subtitle}
+                </text>
+                <rect x="90" y="156" width="72" height="16" rx="4" fill="#FFFFFF" opacity="0.14" />
+                <text x="98" y="167" fill="#FFFFFF" fontSize="8.5" fontFamily="JetBrains Mono, monospace">
+                  {meta.badge}
+                </text>
+                <text x="90" y="224" fill="#93C5FD" fontSize="9.5" fontFamily="JetBrains Mono, monospace">
+                  {sku}
+                </text>
+                <text x="272" y="258" fill="#475569" fontSize="9.5" fontFamily="JetBrains Mono, monospace">
+                  {meta.footer}
+                </text>
+              </svg>
+            );
+          })()
         )}
       </div>
     );

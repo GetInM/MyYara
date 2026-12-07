@@ -259,7 +259,7 @@ export function Header({
                   >
                     <span>My Account</span>
                     {customerUnreadCount > 0 && (
-                      <span className="font-mono tabular-nums text-[11px] font-semibold text-[#C2410C]">
+                      <span className="font-mono tabular-nums text-xs font-semibold text-[#C2410C]">
                         ({customerUnreadCount})
                       </span>
                     )}
@@ -277,6 +277,22 @@ export function Header({
                     Capacity
                   </button>
                   <a
+                    href="/admin?tab=messages"
+                    data-testid="nav-admin-messages"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      onNavigate('admin', 'messages');
+                    }}
+                    className="inline-flex items-center gap-1.5 hover:text-[#003B8E] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066CC] rounded-sm"
+                  >
+                    <span>Messages</span>
+                    {adminUnreadCount > 0 && (
+                      <span className="font-mono tabular-nums text-xs font-semibold text-[#C2410C]">
+                        ({adminUnreadCount})
+                      </span>
+                    )}
+                  </a>
+                  <a
                     href="/admin"
                     data-testid="nav-admin"
                     onClick={(e) => {
@@ -289,11 +305,6 @@ export function Header({
                     }`}
                   >
                     <span>Admin Console</span>
-                    {adminUnreadCount > 0 && (
-                      <span className="font-mono tabular-nums text-[11px] font-semibold text-[#C2410C]">
-                        ({adminUnreadCount})
-                      </span>
-                    )}
                   </a>
                 </>
               )}
@@ -472,6 +483,18 @@ export function Header({
                 Capacity
               </button>
               <a
+                href="/admin?tab=messages"
+                data-testid="mobile-nav-admin-messages"
+                onClick={(e) => {
+                  e.preventDefault();
+                  onNavigate('admin', 'messages');
+                }}
+                className="whitespace-nowrap shrink-0 hover:text-[#003B8E]"
+              >
+                Messages
+                {adminUnreadCount > 0 ? ` (${adminUnreadCount})` : ''}
+              </a>
+              <a
                 href="/admin"
                 onClick={(e) => {
                   e.preventDefault();
@@ -480,7 +503,6 @@ export function Header({
                 className="whitespace-nowrap shrink-0 hover:text-[#003B8E]"
               >
                 Admin
-                {adminUnreadCount > 0 ? ` (${adminUnreadCount})` : ''}
               </a>
             </>
           )}

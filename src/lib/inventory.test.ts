@@ -22,9 +22,9 @@ function makeTestState(): InventoryLedgerState {
     products: {
       lamp: {
         id: 'lamp',
-        sku: 'YRA-SW-01',
-        name: 'Custom Micro-SaaS Platform Build',
-        category: 'Software & Web Apps',
+        sku: 'YRA-WEB-01',
+        name: 'Custom Micro-SaaS Web Application',
+        category: 'Web Applications',
         edition: 'Sprint 04',
         priceCents: 2000000, // ETB 20,000
         initialStock: 3,
@@ -37,9 +37,9 @@ function makeTestState(): InventoryLedgerState {
       },
       clock: {
         id: 'clock',
-        sku: 'YRA-EXT-01',
-        name: 'Custom Chrome & Edge Extension',
-        category: 'Browser Extensions & Plugins',
+        sku: 'YRA-MOB-01',
+        name: 'Android & iOS Business Mobile App',
+        category: 'Mobile Applications',
         edition: 'Sprint 02',
         priceCents: 1000000, // ETB 10,000
         initialStock: 2,
@@ -242,7 +242,7 @@ test('WooCommerce product archive filter & sort work cleanly', () => {
   const asc = queryAndSortProducts(views, { orderby: 'price' });
   assert.equal(asc[0].id, 'clock');
   const filtered = queryAndSortProducts(views, {
-    category: 'Software & Web Apps',
+    category: 'Web Applications',
     maxPriceCents: 2500000,
   });
   assert.equal(filtered.length, 1);
@@ -263,10 +263,12 @@ test('formatCurrency formats Ethiopian Birr cleanly', () => {
 });
 
 test('deriveWooServiceType classifies categories and filters archive by serviceType', () => {
-  assert.equal(deriveWooServiceType('Software & Web Apps'), 'booking');
-  assert.equal(deriveWooServiceType('Browser Extensions & Plugins'), 'digital');
-  assert.equal(deriveWooServiceType('AI Systems & Automations'), 'integration');
-  assert.equal(deriveWooServiceType('Maintenance & Retainers'), 'subscription');
+  assert.equal(deriveWooServiceType('Web Applications'), 'booking');
+  assert.equal(deriveWooServiceType('Mobile Applications'), 'digital');
+  assert.equal(deriveWooServiceType('Ecommerce Applications'), 'integration');
+  assert.equal(deriveWooServiceType('SMS (Student Management Systems)'), 'subscription');
+  assert.equal(deriveWooServiceType('HMS (Hospital Management Systems)'), 'subscription');
+  assert.equal(deriveWooServiceType('HRMS (Human Resource Management System)'), 'subscription');
 
   const state = makeTestState();
   const views = Object.keys(state.products).map((id) =>
@@ -281,3 +283,44 @@ test('deriveWooServiceType classifies categories and filters archive by serviceT
   assert.equal(digital[0].id, 'clock');
 });
 
+test('bank transfer checkout commits order in on-hold status with bank account details', () => {
+  const state = makeTestState();
+  const now = 4_000_000;
+  reserveProductForSession(state, 'buyer-cbe', 'lamp', 1, now);
+
+  const res = commitOrderAtomically(state, {
+    sessionId: 'buyer-cbe',
+    idempotencyKey: 'idem-cbe-1',
+    orderId: 'YARA-2001',
+    shipping: {
+      fullName: 'Selamawit Bekele',
+      email: 'selam@example.com',
+      addressLine1: 'Bole Medhanialem',
+      city: 'Addis Ababa',
+      postalCode: '1000',
+      country: 'Ethiopia',
+    },
+    payment: {
+      method: 'bank_transfer',
+      tokenId: 'bank_cbe_rcpt_123',
+      brand: 'CBE',
+      last4: '2933',
+      expMonth: '00',
+      expYear: '0000',
+      cardholderName: 'Selamawit Bekele',
+      authorizedAt: now,
+      bankChannel: 'CBE',
+      bankAccountNumber: '1000355122933',
+      transferReference: 'FT26120TEST',
+    },
+    now,
+  });
+
+  assert.equal(res.ok, true);
+  if (res.ok) {
+    assert.equal(res.order.status, 'on-hold');
+    assert.match(res.order.paymentMethodTitle ?? '', /CBE/);
+    assert.match(res.order.paymentMethodTitle ?? '', /1000355122933/);
+  }
+  assert.equal(state.products.lamp.totalStock, 2);
+});
